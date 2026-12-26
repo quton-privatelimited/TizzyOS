@@ -1,5 +1,4 @@
 // src/core/components/cab/rideRequest/RideRequestCard.tsx
-
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import {
   View,
@@ -8,39 +7,87 @@ import {
   StyleSheet,
   Animated,
   Vibration,
-  Dimensions,
-  Easing,
   Image,
+  AppState,
+  ActivityIndicator,
+  ScrollView,
 } from 'react-native';
-import Icon from 'react-native-vector-icons/MaterialIcons';
-import IconMC from 'react-native-vector-icons/MaterialCommunityIcons';
+import Icon from 'react-native-vector-icons/Ionicons';
 import { RideRequest } from '../../../types/RideTypes';
-
-const { width } = Dimensions.get('window');
 
 const MAX_TIME = 20;
 const URGENT_THRESHOLD = 5;
+const TIMER_SIZE = 48;
 
 const COLORS = {
-  ink: '#2563eb',
-  signal: '#0d9488',
-  signalSoft: '#ccfbf1',
-  signalDeep: '#0f766e',
-  paper: '#ffffff',
-  paperSoft: '#f6f8f7',
-  border: '#e3e7e4',
-  danger: '#e5484d',
-  dangerSoft: '#fdecec',
-  muted: '#6b7280',
-  mutedSoft: '#9aa39d',
+  white: '#FFFFFF',
+  bg: '#FFFFFF',
+  soft: '#F9FAFB',
+  ink: '#1F2937',
+  muted: '#9CA3AF',
+  mutedDark: '#6B7280',
+  blue: '#2563EB',
+  blueLight: '#DBEAFE',
+  divider: '#F3F4F6',
 };
 
-const getTimerColor = (timeLeft: number) => {
-  if (timeLeft > 15) return '#3b82f6';
-  if (timeLeft > 10) return '#22c55e';
-  if (timeLeft > 5) return '#f59e0b';
-  if (timeLeft > 1) return '#eab308';
-  return '#ef4444';
+const getTimerColor = () => COLORS.blue;
+const fallbackDeadlineByRequest = new Map<string, number>();
+
+const getDeadlineForRequest = (request: RideRequest): number => {
+  if (request.expiresAt) {
+    const parsed = Date.parse(request.expiresAt);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  const existing = fallbackDeadlineByRequest.get(request.requestId);
+  if (existing) return existing;
+  const deadline = Date.now() + MAX_TIME * 1000;
+  fallbackDeadlineByRequest.set(request.requestId, deadline);
+  return deadline;
+};
+const clearFallbackDeadline = (requestId: string) => {
+  fallbackDeadlineByRequest.delete(requestId);
+};
+
+interface CircularTimerProps {
+  progress: number;
+  seconds: number;
+  size: number;
+  color: string;
+  urgent: boolean;
+}
+
+const CircularTimer: React.FC<CircularTimerProps> = ({ progress, seconds, size, color, urgent }) => {
+  const clamped = Math.max(0, Math.min(1, progress));
+  const rightDeg = clamped >= 0.5 ? 0 : -(0.5 - clamped) * 360;
+  const leftDeg = clamped >= 0.5 ? -(1 - clamped) * 360 : -180;
+  const strokeWidth = 4;
+  const innerSize = size - strokeWidth * 2;
+  return (
+    <View
+      style={{
+        width: size, height: size, borderRadius: size / 2, backgroundColor: COLORS.blueLight,
+        position: 'relative', overflow: 'hidden',
+        shadowColor: COLORS.blue, shadowOffset: { width: 0, height: 0 },
+        shadowOpacity: urgent ? 0.28 : 0.14, shadowRadius: 8, elevation: 2,
+      }}
+    >
+      <View style={{ position: 'absolute', top: 0, right: 0, width: size / 2, height: size, overflow: 'hidden' }}>
+        <View style={{ width: size, height: size, position: 'absolute', right: 0, top: 0, transform: [{ rotate: `${rightDeg}deg` }] }}>
+          <View style={{ position: 'absolute', right: 0, top: 0, width: size / 2, height: size, backgroundColor: color, borderTopRightRadius: size / 2, borderBottomRightRadius: size / 2 }} />
+        </View>
+      </View>
+      <View style={{ position: 'absolute', top: 0, left: 0, width: size / 2, height: size, overflow: 'hidden' }}>
+        <View style={{ width: size, height: size, position: 'absolute', left: 0, top: 0, transform: [{ rotate: `${leftDeg}deg` }] }}>
+          <View style={{ position: 'absolute', left: 0, top: 0, width: size / 2, height: size, backgroundColor: color, borderTopLeftRadius: size / 2, borderBottomLeftRadius: size / 2 }} />
+        </View>
+      </View>
+      <View style={{ position: 'absolute', top: strokeWidth, left: strokeWidth, width: innerSize, height: innerSize, borderRadius: innerSize / 2, backgroundColor: COLORS.white, alignItems: 'center', justifyContent: 'center' }}>
+        <Text style={{ fontSize: 15, fontWeight: '700', color: COLORS.ink, lineHeight: 18 }}>{seconds}</Text>
+        <Text style={{ fontSize: 8, fontWeight: '600', letterSpacing: 1, color: COLORS.muted }}>SEC</Text>
+      </View>
+    </View>
+  );
 };
 
 interface RideRequestCardProps {
@@ -49,792 +96,358 @@ interface RideRequestCardProps {
   onReject?: () => void;
   onTimeout: () => void;
   index: number;
+  compact?: boolean;
 }
 
 const RideRequestCard: React.FC<RideRequestCardProps> = ({
-  request,
-  onAccept,
-  onReject,
-  onTimeout,
-  index,
+  request, onAccept, onReject, onTimeout, index, compact,
 }) => {
-  // ✅ State
-  const [timeLeft, setTimeLeft] = useState<number>(MAX_TIME);
+  const deadlineRef = useRef<number>(getDeadlineForRequest(request));
+  const [remainingMs, setRemainingMs] = useState<number>(() => Math.max(0, deadlineRef.current - Date.now()));
   const [isProcessing, setIsProcessing] = useState(false);
-
-  // ✅ Refs
-  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const [processingAction, setProcessingAction] = useState<'accept' | 'reject' | null>(null);
+  const [showDetails, setShowDetails] = useState(false);
+  const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const isMountedRef = useRef<boolean>(true);
   const actionLockedRef = useRef<boolean>(false);
   const timeoutCalledRef = useRef<boolean>(false);
   const requestIdRef = useRef<string>(request.requestId);
-
-  // ✅ Animations
-  const slideAnim = useRef(new Animated.Value(60 * (index + 1))).current;
-  const fadeAnim = useRef(new Animated.Value(0)).current;
-  const gaugeAnim = useRef(new Animated.Value(0)).current;
+  const onTimeoutRef = useRef(onTimeout);
   const pulseAnim = useRef(new Animated.Value(1)).current;
   const acceptScale = useRef(new Animated.Value(1)).current;
   const rejectScale = useRef(new Animated.Value(1)).current;
 
-  const shineAnimAccept = useRef(new Animated.Value(-width)).current;
-  const shineAnimReject = useRef(new Animated.Value(-width)).current;
+  const timeLeft = Math.ceil(remainingMs / 1000);
+  const progress = Math.max(0, Math.min(1, remainingMs / (MAX_TIME * 1000)));
+  const isUrgent = timeLeft <= URGENT_THRESHOLD && timeLeft > 0;
+  const timerColor = getTimerColor();
 
-  const timerColor = getTimerColor(timeLeft);
-
-  // ✅ Shine animation with cleanup
+  useEffect(() => { onTimeoutRef.current = onTimeout; }, [onTimeout]);
   useEffect(() => {
-    const startShine = (anim: Animated.Value) => {
-      anim.setValue(-width);
-      Animated.loop(
-        Animated.timing(anim, {
-          toValue: width,
-          duration: 2000,
-          useNativeDriver: true,
-          easing: Easing.linear,
-        }),
-      ).start();
-    };
+    if (!request.expiresAt) return;
+    const parsed = Date.parse(request.expiresAt);
+    if (Number.isFinite(parsed) && parsed !== deadlineRef.current) {
+      deadlineRef.current = parsed;
+      setRemainingMs(Math.max(0, parsed - Date.now()));
+    }
+  }, [request.expiresAt]);
 
-    startShine(shineAnimAccept);
-    startShine(shineAnimReject);
+  useEffect(() => {
+    if (requestIdRef.current !== request.requestId) {
+      requestIdRef.current = request.requestId;
+      deadlineRef.current = getDeadlineForRequest(request);
+      timeoutCalledRef.current = false;
+      actionLockedRef.current = false;
+      setIsProcessing(false);
+      setProcessingAction(null);
+      setShowDetails(false);
+      setRemainingMs(Math.max(0, deadlineRef.current - Date.now()));
+    }
+  }, [request]);
 
-    return () => {
-      shineAnimAccept.stopAnimation();
-      shineAnimReject.stopAnimation();
-    };
-  }, []);
-
-  // ✅ Reset timer state on mount
   useEffect(() => {
     isMountedRef.current = true;
-    timeoutCalledRef.current = false;
-    setTimeLeft(MAX_TIME);
-
-    return () => {
-      isMountedRef.current = false;
-    };
-  }, []);
-
-  // ✅ Timer and animations setup
-  useEffect(() => {
-    // Entrance animations
-    Animated.parallel([
-      Animated.spring(slideAnim, {
-        toValue: 0,
-        useNativeDriver: true,
-        speed: 11,
-        bounciness: 5,
-      }),
-      Animated.timing(fadeAnim, {
-        toValue: 1,
-        duration: 260,
-        useNativeDriver: true,
-      }),
-    ]).start();
-
-    // Reset gauge
-    gaugeAnim.setValue(0);
-
-    // Gauge animation
-    Animated.timing(gaugeAnim, {
-      toValue: 1,
-      duration: MAX_TIME * 1000,
-      easing: Easing.linear,
-      useNativeDriver: false,
-    }).start();
-
-    // Start timer
-    timerRef.current = setInterval(() => {
-      setTimeLeft(prev => {
-        if (prev <= 1) {
-          // Stop timer
-          if (timerRef.current) {
-            clearInterval(timerRef.current);
-            timerRef.current = null;
-          }
-
-          Vibration.cancel();
-
-          // ✅ Call timeout ONLY if not already handled
-          if (
-            isMountedRef.current &&
-            !timeoutCalledRef.current &&
-            !actionLockedRef.current
-          ) {
-            timeoutCalledRef.current = true;
-            actionLockedRef.current = true;
-            onTimeout();
-          }
-          return 0;
-        }
-        return prev - 1;
-      });
-    }, 1000);
-
-    // Vibrate on mount
     Vibration.vibrate([300, 200, 300], false);
-
-    // Cleanup
+    const tick = () => {
+      const remaining = deadlineRef.current - Date.now();
+      if (remaining <= 0) {
+        setRemainingMs(0);
+        if (intervalRef.current) { clearInterval(intervalRef.current); intervalRef.current = null; }
+        Vibration.cancel();
+        if (isMountedRef.current && !timeoutCalledRef.current && !actionLockedRef.current) {
+          timeoutCalledRef.current = true;
+          actionLockedRef.current = true;
+          setIsProcessing(true);
+          setProcessingAction(null);
+          clearFallbackDeadline(requestIdRef.current);
+          onTimeoutRef.current();
+        }
+        return;
+      }
+      setRemainingMs(remaining);
+    };
+    tick();
+    intervalRef.current = setInterval(tick, 100);
+    const sub = AppState.addEventListener('change', state => { if (state === 'active') tick(); });
     return () => {
       isMountedRef.current = false;
-      if (timerRef.current) {
-        clearInterval(timerRef.current);
-        timerRef.current = null;
-      }
+      if (intervalRef.current) { clearInterval(intervalRef.current); intervalRef.current = null; }
       Vibration.cancel();
-      gaugeAnim.stopAnimation();
+      sub?.remove();
       pulseAnim.stopAnimation();
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // ✅ Pulse animation when urgent
   useEffect(() => {
-    if (timeLeft <= URGENT_THRESHOLD && timeLeft > 0) {
-      Animated.sequence([
-        Animated.timing(pulseAnim, {
-          toValue: 1.18,
-          duration: 140,
-          useNativeDriver: true,
-        }),
-        Animated.timing(pulseAnim, {
-          toValue: 1,
-          duration: 140,
-          useNativeDriver: true,
-        }),
-      ]).start();
-    }
-  }, [timeLeft]);
+    if (!isUrgent) { pulseAnim.setValue(1); return; }
+    Animated.sequence([
+      Animated.timing(pulseAnim, { toValue: 1.06, duration: 120, useNativeDriver: true }),
+      Animated.timing(pulseAnim, { toValue: 1, duration: 120, useNativeDriver: true }),
+    ]).start();
+  }, [timeLeft, isUrgent, pulseAnim]);
 
-  // ✅ Press animations
-  const pressIn = useCallback((anim: Animated.Value) => {
-    Animated.spring(anim, {
-      toValue: 0.94,
-      useNativeDriver: true,
-      speed: 40,
-    }).start();
-  }, []);
-
-  const pressOut = useCallback((anim: Animated.Value) => {
-    Animated.spring(anim, {
-      toValue: 1,
-      useNativeDriver: true,
-      speed: 40,
-    }).start();
-  }, []);
-
-  // ✅ Safe cleanup function
+  const pressIn = useCallback((anim: Animated.Value) => { Animated.spring(anim, { toValue: 0.96, useNativeDriver: true, speed: 40 }).start(); }, []);
+  const pressOut = useCallback((anim: Animated.Value) => { Animated.spring(anim, { toValue: 1, useNativeDriver: true, speed: 40 }).start(); }, []);
   const cleanupAction = useCallback(() => {
-    if (timerRef.current) {
-      clearInterval(timerRef.current);
-      timerRef.current = null;
-    }
+    if (intervalRef.current) { clearInterval(intervalRef.current); intervalRef.current = null; }
     Vibration.cancel();
   }, []);
-
-  // ✅ ACCEPT HANDLER
   const handleAccept = useCallback(() => {
-    if (actionLockedRef.current) {
-      console.log('[RideRequestCard] ⛔ Action locked, ignoring accept');
-      return;
-    }
-
-    if (isProcessing) {
-      console.log('[RideRequestCard] ⛔ Already processing, ignoring accept');
-      return;
-    }
-
-    actionLockedRef.current = true;
-    setIsProcessing(true);
-    cleanupAction();
-
-    console.log('[RideRequestCard] ✅ Accepting ride:', requestIdRef.current);
-
-    if (onAccept) {
-      onAccept();
-    }
+    if (actionLockedRef.current || isProcessing) return;
+    actionLockedRef.current = true; setIsProcessing(true); setProcessingAction('accept');
+    cleanupAction(); clearFallbackDeadline(requestIdRef.current);
+    if (onAccept) onAccept();
   }, [isProcessing, onAccept, cleanupAction]);
-
-  // ✅ REJECT HANDLER
   const handleReject = useCallback(() => {
-    if (actionLockedRef.current) {
-      console.log('[RideRequestCard] ⛔ Action locked, ignoring reject');
-      return;
-    }
-
-    if (isProcessing) {
-      console.log('[RideRequestCard] ⛔ Already processing, ignoring reject');
-      return;
-    }
-
-    actionLockedRef.current = true;
-    setIsProcessing(true);
-    cleanupAction();
-
-    console.log('[RideRequestCard] ❌ Rejecting ride:', requestIdRef.current);
-
-    if (onReject) {
-      onReject();
-    }
+    if (actionLockedRef.current || isProcessing) return;
+    actionLockedRef.current = true; setIsProcessing(true); setProcessingAction('reject');
+    cleanupAction(); clearFallbackDeadline(requestIdRef.current);
+    if (onReject) onReject();
   }, [isProcessing, onReject, cleanupAction]);
-
-  // ✅ Gauge height interpolation
-  const gaugeHeight = gaugeAnim.interpolate({
-    inputRange: [0, 1],
-    outputRange: ['0%', '100%'],
-  });
 
   const getExpiryTime = () => {
     if (!request.expiresAt) return '';
     const date = new Date(request.expiresAt);
-    return date.toLocaleTimeString('en-US', {
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-    });
+    if (Number.isNaN(date.getTime())) return '';
+    return date.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
   };
 
-  const getShineStyle = (anim: Animated.Value) => ({
-    position: 'absolute' as const,
-    top: 0,
-    left: 0,
-    right: 0,
-    bottom: 0,
-    transform: [{ translateX: anim }],
-    backgroundColor: 'rgba(255,255,255,0.3)',
-    borderRadius: 12,
-  });
-
-  const {
-    customer,
-    booking,
-    fare,
-    pickup,
-    destination,
-    distance,
-    isRetry,
-    batchNumber,
-    expiresAt,
-  } = request;
+  const { customer, booking, fare, pickup, destination, distance, isRetry, batchNumber, expiresAt } = request;
+  const customerInitial = (customer?.name || 'C').charAt(0).toUpperCase();
 
   return (
-    <Animated.View
-      style={[
-        styles.card,
-        {
-          transform: [{ translateY: slideAnim }],
-          opacity: fadeAnim,
-        },
-      ]}
-    >
-      <View style={styles.topStrip}>
-        <View style={styles.customerRow}>
-          {customer?.profilePicture ? (
-            <Image
-              source={{ uri: customer.profilePicture }}
-              style={styles.avatar}
-            />
-          ) : (
-            <View style={styles.avatarPlaceholder}>
-              <Icon name="person" size={18} color={COLORS.paper} />
+    <View style={styles.screen}>
+      {!compact ? (
+        <View style={styles.topBar}>
+          <View style={styles.topBarLeft}>
+            <View style={styles.logoBadge}>
+              <Icon name="car-sport" size={18} color={COLORS.ink} />
             </View>
-          )}
-          <View style={styles.customerInfo}>
-            <Text style={styles.customerName}>
-              {customer?.name || 'Customer'}
-            </Text>
-            <Text style={styles.serviceType}>
-              {booking?.serviceType || 'RIDE'}
-            </Text>
+            <View>
+              <Text style={styles.brand}>TizzyOS</Text>
+              <Text style={styles.topBarSubtitle}>NEW RIDE REQUEST</Text>
+            </View>
+          </View>
+          <View style={styles.topBarRight}>
+            <Text style={styles.requestIndex}>Request {index + 1}</Text>
+            {isRetry ? (
+              <View style={styles.retryBadgeTop}>
+                <Text style={styles.retryBadgeTopText}>RETRY</Text>
+              </View>
+            ) : null}
           </View>
         </View>
-        <View style={styles.topStripRight}>
-          <View style={styles.bookingIdChip}>
-            <Text style={styles.bookingIdText}>
-              #{booking?.bookingId?.slice(-6) || 'N/A'}
-            </Text>
-          </View>
+      ) : (
+        <View style={styles.compactTopRow}>
+          <Text style={styles.requestIndex}>Request {index + 1}</Text>
+          {isRetry ? (
+            <View style={styles.retryBadgeTop}>
+              <Text style={styles.retryBadgeTopText}>RETRY</Text>
+            </View>
+          ) : null}
         </View>
-      </View>
+      )}
 
-      <View style={styles.body}>
-        <View style={styles.leftGrid}>
-          <View style={styles.gaugeTrack}>
-            <Animated.View
-              style={[
-                styles.gaugeFill,
-                { height: gaugeHeight, backgroundColor: timerColor },
-              ]}
-            />
-            <View style={styles.gaugeReadout}>
-              <Animated.Text
-                style={[
-                  styles.timerNumber,
-                  { color: timerColor, transform: [{ scale: pulseAnim }] },
-                ]}
-              >
-                {timeLeft}
-              </Animated.Text>
-              <Text style={styles.timerUnit}>SEC</Text>
+      <View style={styles.main}>
+        {/* Compact me left bilkul nahi - Global ka left hi kaafi hai, double nahi dikhega */}
+        {!compact ? (
+          <ScrollView style={styles.leftPanel} contentContainerStyle={styles.leftContent} showsVerticalScrollIndicator={false}>
+            <Animated.View style={{ transform: [{ scale: pulseAnim }] }}>
+              <CircularTimer progress={progress} seconds={timeLeft} size={TIMER_SIZE} color={timerColor} urgent={isUrgent} />
+            </Animated.View>
+            <View style={styles.fareBlock}>
+              <Text style={styles.fareLabel}>FARE</Text>
+              <Text style={styles.fareValue}>₹{fare}</Text>
             </View>
-          </View>
+            <Text style={styles.autoDismiss}>{remainingMs <= 0 ? 'Expired' : `${timeLeft}s left`}</Text>
+          </ScrollView>
+        ) : null}
 
-          <View style={styles.fareBlock}>
-            <Text style={styles.fareCurrency}>₹</Text>
-            <Text style={styles.fareValue}>{fare}</Text>
-          </View>
-
-          <View style={styles.metaRow}>
-            <IconMC
-              name="map-marker-distance"
-              size={13}
-              color={COLORS.mutedSoft}
-            />
-            <Text style={styles.metaText}>{distance} km</Text>
-          </View>
-
-          {batchNumber && (
-            <View style={styles.leftInfoRow}>
-              <IconMC name="tag-outline" size={12} color={COLORS.mutedSoft} />
-              <Text style={styles.leftInfoText}>Batch #{batchNumber}</Text>
+        <ScrollView style={styles.rightPanel} contentContainerStyle={styles.rightPanelContent} showsVerticalScrollIndicator={false} nestedScrollEnabled>
+          <View style={styles.routeCard}>
+            <View style={styles.routeHeader}>
+              <Text style={styles.routeTitle}>ROUTE</Text>
+              <Text style={styles.routeDistance}>{distance} km</Text>
             </View>
-          )}
-
-          {expiresAt && (
-            <View style={styles.leftInfoRow}>
-              <IconMC name="clock-outline" size={12} color={COLORS.mutedSoft} />
-              <Text style={styles.leftInfoText}>{getExpiryTime()}</Text>
-            </View>
-          )}
-
-          {isRetry && (
-            <View style={styles.retryChip}>
-              <Text style={styles.retryChipText}>RETRY</Text>
-            </View>
-          )}
-        </View>
-
-        <View style={styles.verticalDivider} />
-
-        <View style={styles.rightGrid}>
-          <View style={styles.stopRow}>
-            <View style={styles.stopMarkerCol}>
-              <View style={styles.pickupDot} />
-              <View style={styles.stopConnector} />
-            </View>
-            <View style={styles.stopContent}>
-              <Text style={styles.stopLabel}>PICKUP</Text>
-              <Text style={styles.stopAddress} numberOfLines={2}>
-                {pickup?.address || 'Fetching address…'}
-              </Text>
-            </View>
-          </View>
-
-          <View style={styles.stopRow}>
-            <View style={styles.stopMarkerCol}>
-              <View style={styles.dropDot}>
-                <View style={styles.dropDotInner} />
+            <View style={styles.stopRow}>
+              <View style={styles.stopMarkerCol}>
+                <View style={styles.pickupDot} />
+                <View style={styles.stopConnector} />
+              </View>
+              <View style={styles.stopContent}>
+                <Text style={styles.stopLabel}>PICKUP</Text>
+                <Text style={styles.stopAddress} numberOfLines={3}>{pickup?.address || 'Fetching address…'}</Text>
               </View>
             </View>
-            <View style={styles.stopContent}>
-              <Text style={styles.stopLabel}>DROP</Text>
-              <Text style={styles.stopAddress} numberOfLines={2}>
-                {destination?.address || 'Fetching address…'}
-              </Text>
+            <View style={styles.stopRow}>
+              <View style={styles.stopMarkerCol}>
+                <View style={styles.dropDot}><View style={styles.dropDotInner} /></View>
+              </View>
+              <View style={styles.stopContent}>
+                <Text style={styles.stopLabel}>DROP</Text>
+                <Text style={styles.stopAddress} numberOfLines={3}>{destination?.address || 'Fetching address…'}</Text>
+              </View>
             </View>
+            <View style={styles.seeMoreFade} />
+            <TouchableOpacity style={styles.seeMoreClick} onPress={() => setShowDetails(prev => !prev)} activeOpacity={0.6} hitSlop={{ top: 8, bottom: 8, left: 12, right: 12 }}>
+              <Text style={styles.seeMoreText}>{showDetails ? 'See Less' : 'See More'}</Text>
+              <Icon name={showDetails ? 'chevron-up' : 'chevron-down'} size={15} color={COLORS.mutedDark} />
+            </TouchableOpacity>
           </View>
 
-          <View style={styles.bookingDetailsContainer}>
-            {booking?.bookingId && (
-              <View style={styles.bookingDetailRow}>
-                <Text style={styles.bookingDetailLabel}>Booking ID</Text>
-                <Text style={styles.bookingDetailValue}>
-                  {booking.bookingId}
-                </Text>
+          {showDetails ? (
+            <>
+              <View style={styles.customerCard}>
+                {customer?.profilePicture ? (
+                  <Image source={{ uri: customer.profilePicture }} style={styles.avatar} />
+                ) : (
+                  <View style={styles.avatarPlaceholder}>
+                    <Text style={styles.avatarInitial}>{customerInitial}</Text>
+                  </View>
+                )}
+                <View style={styles.customerInfo}>
+                  <Text style={styles.customerName} numberOfLines={1}>{customer?.name || 'Customer'}</Text>
+                  <Text style={styles.serviceType}>{booking?.serviceType || 'RIDE'}</Text>
+                  <Text style={styles.customerSub}>{booking?.bookingId ? `Booking ${booking.bookingId}` : 'New booking'}</Text>
+                </View>
+                <View style={styles.bookingIdChip}>
+                  <Text style={styles.bookingIdText}>#{booking?.bookingId?.slice(-6) || 'N/A'}</Text>
+                </View>
               </View>
-            )}
-            {booking?.rideCode && (
-              <View style={styles.bookingDetailRow}>
-                <Text style={styles.bookingDetailLabel}>Ride Code</Text>
-                <Text style={styles.bookingDetailValue}>
-                  {booking.rideCode}
-                </Text>
+              {isRetry ? (
+                <View style={styles.retryRow}>
+                  <Icon name="refresh" size={13} color={COLORS.mutedDark} />
+                  <Text style={styles.retryRowText}>Retry request</Text>
+                </View>
+              ) : null}
+              <View style={styles.bookingDetails}>
+                <Text style={styles.detailsTitle}>BOOKING DETAILS</Text>
+                {booking?.bookingId ? (
+                  <View style={styles.bookingDetailRow}>
+                    <Text style={styles.bookingDetailLabel}>Booking ID</Text>
+                    <Text style={styles.bookingDetailValue} numberOfLines={1}>{booking.bookingId}</Text>
+                  </View>
+                ) : null}
+                {booking?.rideCode ? (
+                  <View style={styles.bookingDetailRow}>
+                    <Text style={styles.bookingDetailLabel}>Ride Code</Text>
+                    <Text style={styles.bookingDetailValue}>{booking.rideCode}</Text>
+                  </View>
+                ) : null}
+                <View style={styles.bookingDetailRow}>
+                  <Text style={styles.bookingDetailLabel}>Fare</Text>
+                  <Text style={styles.bookingDetailValue}>₹{fare}</Text>
+                </View>
+                <View style={styles.bookingDetailRow}>
+                  <Text style={styles.bookingDetailLabel}>Distance</Text>
+                  <Text style={styles.bookingDetailValue}>{distance} km</Text>
+                </View>
+                <View style={styles.bookingDetailRow}>
+                  <Text style={styles.bookingDetailLabel}>Service</Text>
+                  <Text style={styles.bookingDetailValue}>{booking?.serviceType || 'RIDE'}</Text>
+                </View>
+                {batchNumber ? (
+                  <View style={styles.bookingDetailRow}>
+                    <Text style={styles.bookingDetailLabel}>Batch</Text>
+                    <Text style={styles.bookingDetailValue}>#{batchNumber}</Text>
+                  </View>
+                ) : null}
+                {expiresAt ? (
+                  <View style={styles.bookingDetailRow}>
+                    <Text style={styles.bookingDetailLabel}>Expires</Text>
+                    <Text style={styles.bookingDetailValue}>{getExpiryTime()}</Text>
+                  </View>
+                ) : null}
               </View>
-            )}
+            </>
+          ) : null}
+
+          <View style={styles.actionRow}>
+            <Animated.View style={[styles.buttonWrap, { transform: [{ scale: rejectScale }] }]}>
+              <TouchableOpacity style={[styles.rejectButton, isProcessing && styles.buttonDisabled]} onPress={handleReject} onPressIn={() => pressIn(rejectScale)} onPressOut={() => pressOut(rejectScale)} activeOpacity={0.85} disabled={isProcessing}>
+                {processingAction === 'reject' && isProcessing ? <ActivityIndicator size="small" color={COLORS.mutedDark} /> : <Icon name="close" size={17} color={COLORS.mutedDark} />}
+                <Text style={styles.rejectText}>{processingAction === 'reject' && isProcessing ? 'Declining…' : 'Cancel'}</Text>
+              </TouchableOpacity>
+            </Animated.View>
+            <Animated.View style={[styles.buttonWrap, styles.acceptWrap, { transform: [{ scale: acceptScale }] }]}>
+              <TouchableOpacity style={[styles.acceptButton, isProcessing && styles.buttonDisabled]} onPress={handleAccept} onPressIn={() => pressIn(acceptScale)} onPressOut={() => pressOut(acceptScale)} activeOpacity={0.9} disabled={isProcessing}>
+                {processingAction === 'accept' && isProcessing ? <ActivityIndicator size="small" color={COLORS.ink} /> : <Icon name="checkmark" size={17} color={COLORS.ink} />}
+                <Text style={styles.acceptText}>{processingAction === 'accept' && isProcessing ? 'Accepting…' : 'Accept'}</Text>
+              </TouchableOpacity>
+            </Animated.View>
           </View>
-        </View>
+        </ScrollView>
       </View>
-
-      <View style={styles.buttonRow}>
-        <Animated.View
-          style={[styles.buttonWrap, { transform: [{ scale: rejectScale }] }]}
-        >
-          <TouchableOpacity
-            style={styles.rejectButton}
-            onPress={handleReject}
-            onPressIn={() => pressIn(rejectScale)}
-            onPressOut={() => pressOut(rejectScale)}
-            activeOpacity={0.9}
-            disabled={isProcessing}
-          >
-            <View style={styles.buttonContent}>
-              <Icon name="close" size={20} color={COLORS.danger} />
-              <Text style={styles.rejectText}>Decline</Text>
-            </View>
-            <Animated.View style={getShineStyle(shineAnimReject)} />
-          </TouchableOpacity>
-        </Animated.View>
-
-        <Animated.View
-          style={[
-            styles.buttonWrap,
-            styles.acceptWrap,
-            { transform: [{ scale: acceptScale }] },
-          ]}
-        >
-          <TouchableOpacity
-            style={styles.acceptButton}
-            onPress={handleAccept}
-            onPressIn={() => pressIn(acceptScale)}
-            onPressOut={() => pressOut(acceptScale)}
-            activeOpacity={0.92}
-            disabled={isProcessing}
-          >
-            <View style={styles.buttonContent}>
-              <IconMC name="check-bold" size={20} color={COLORS.paper} />
-              <Text style={styles.acceptText}>Accept</Text>
-            </View>
-            <Animated.View style={getShineStyle(shineAnimAccept)} />
-          </TouchableOpacity>
-        </Animated.View>
-      </View>
-    </Animated.View>
+    </View>
   );
 };
 
 const styles = StyleSheet.create({
-  card: {
-    backgroundColor: COLORS.paper,
-    borderRadius: 20,
-    marginBottom: 14,
-    width: width - 32,
-    alignSelf: 'center',
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    shadowColor: COLORS.ink,
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.12,
-    shadowRadius: 16,
-    elevation: 6,
-    overflow: 'hidden',
+  screen: { flex: 1, backgroundColor: COLORS.white },
+  topBar: {
+    flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center',
+    paddingHorizontal: 14, paddingVertical: 10, backgroundColor: COLORS.white,
   },
-  topStrip: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    backgroundColor: COLORS.ink,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-  },
-  customerRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-  },
-  avatar: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
-    borderWidth: 2,
-    borderColor: COLORS.signal,
-  },
-  avatarPlaceholder: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
-    backgroundColor: 'rgba(255,255,255,0.15)',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  customerInfo: {
-    flexDirection: 'column',
-  },
-  customerName: {
-    color: COLORS.paper,
-    fontSize: 14,
-    fontWeight: '700',
-  },
-  serviceType: {
-    color: 'rgba(255,255,255,0.6)',
-    fontSize: 10,
-    fontWeight: '600',
-    letterSpacing: 0.4,
-  },
-  topStripRight: {
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
-  bookingIdChip: {
-    backgroundColor: 'rgba(255,255,255,0.12)',
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 12,
-  },
-  bookingIdText: {
-    color: 'rgba(255,255,255,0.7)',
-    fontSize: 10,
-    fontWeight: '600',
-    letterSpacing: 0.3,
-  },
-  body: {
-    flexDirection: 'row',
-    padding: 14,
-  },
-  leftGrid: {
-    width: 85,
-    alignItems: 'center',
-  },
-  gaugeTrack: {
-    width: 54,
-    height: 80,
-    borderRadius: 14,
-    backgroundColor: COLORS.paperSoft,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    overflow: 'hidden',
-    justifyContent: 'flex-end',
-    marginBottom: 10,
-  },
-  gaugeFill: {
-    position: 'absolute',
-    bottom: 0,
-    left: 0,
-    right: 0,
-    opacity: 0.2,
-  },
-  gaugeReadout: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    bottom: 0,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  timerNumber: {
-    fontSize: 24,
-    fontWeight: '800',
-    letterSpacing: -0.5,
-  },
-  timerUnit: {
-    fontSize: 8,
-    fontWeight: '700',
-    color: COLORS.mutedSoft,
-    letterSpacing: 1,
-    marginTop: -2,
-  },
-  fareBlock: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    marginBottom: 4,
-  },
-  fareCurrency: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: COLORS.ink,
-    marginTop: 2,
-    marginRight: 1,
-  },
-  fareValue: {
-    fontSize: 20,
-    fontWeight: '800',
-    color: COLORS.ink,
-    letterSpacing: -0.5,
-  },
-  metaRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    marginTop: 2,
-  },
-  metaText: {
-    fontSize: 11,
-    color: COLORS.muted,
-    fontWeight: '600',
-  },
-  leftInfoRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    marginTop: 2,
-  },
-  leftInfoText: {
-    fontSize: 9,
-    color: COLORS.muted,
-    fontWeight: '500',
-  },
-  retryChip: {
-    backgroundColor: COLORS.signalSoft,
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    borderRadius: 8,
-    marginTop: 4,
-  },
-  retryChipText: {
-    fontSize: 9,
-    fontWeight: '700',
-    color: COLORS.signalDeep,
-  },
-  verticalDivider: {
-    width: 1,
-    backgroundColor: COLORS.border,
-    marginHorizontal: 12,
-  },
-  rightGrid: {
-    flex: 1,
-    justifyContent: 'center',
-  },
-  stopRow: {
-    flexDirection: 'row',
-  },
-  stopMarkerCol: {
-    width: 14,
-    alignItems: 'center',
-  },
-  pickupDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-    backgroundColor: COLORS.signal,
-    marginTop: 3,
-  },
-  stopConnector: {
-    width: 2,
-    flex: 1,
-    minHeight: 14,
-    backgroundColor: COLORS.border,
-    marginVertical: 3,
-  },
-  dropDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 2,
-    backgroundColor: COLORS.dangerSoft,
-    borderWidth: 1.5,
-    borderColor: COLORS.danger,
-    marginTop: 3,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  dropDotInner: {
-    width: 3,
-    height: 3,
-    borderRadius: 1,
-    backgroundColor: COLORS.danger,
-  },
-  stopContent: {
-    flex: 1,
-    marginLeft: 8,
-    paddingBottom: 8,
-  },
-  stopLabel: {
-    fontSize: 9,
-    fontWeight: '700',
-    color: COLORS.mutedSoft,
-    letterSpacing: 0.6,
-    marginBottom: 1,
-  },
-  stopAddress: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: COLORS.ink,
-    lineHeight: 15,
-  },
-  bookingDetailsContainer: {
-    marginTop: 6,
-    paddingTop: 6,
-    borderTopWidth: 1,
-    borderTopColor: COLORS.border,
-  },
-  bookingDetailRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingVertical: 2,
-  },
-  bookingDetailLabel: {
-    fontSize: 9,
-    fontWeight: '600',
-    color: COLORS.mutedSoft,
-    textTransform: 'uppercase',
-    letterSpacing: 0.3,
-  },
-  bookingDetailValue: {
-    fontSize: 9,
-    fontWeight: '500',
-    color: COLORS.muted,
-    textAlign: 'right',
-    flex: 0.6,
-  },
-  expiryText: {
-    color: COLORS.danger,
-    fontWeight: '600',
-  },
-  buttonRow: {
-    flexDirection: 'row',
-    paddingHorizontal: 14,
-    paddingBottom: 14,
-    gap: 10,
-  },
-  buttonWrap: {
-    flex: 1,
-    overflow: 'hidden',
-    borderRadius: 12,
-    position: 'relative',
-  },
-  acceptWrap: {
-    flex: 1.6,
-  },
-  buttonContent: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    paddingVertical: 11,
-    borderRadius: 12,
-    width: '100%',
-    height: '100%',
-  },
-  rejectButton: {
-    backgroundColor: COLORS.dangerSoft,
-    borderWidth: 1,
-    borderColor: '#f3b9bb',
-    borderRadius: 12,
-    overflow: 'hidden',
-    height: 46,
-  },
-  rejectText: {
-    color: COLORS.danger,
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  acceptButton: {
-    backgroundColor: COLORS.ink,
-    borderRadius: 12,
-    overflow: 'hidden',
-    shadowColor: COLORS.ink,
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.25,
-    shadowRadius: 6,
-    elevation: 3,
-    height: 46,
-  },
-  acceptText: {
-    color: COLORS.paper,
-    fontSize: 14,
-    fontWeight: '800',
-    letterSpacing: 0.2,
-  },
+  compactTopRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 12, paddingVertical: 8, backgroundColor: COLORS.white },
+  topBarLeft: { flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 },
+  logoBadge: { width: 34, height: 34, borderRadius: 10, backgroundColor: COLORS.soft, alignItems: 'center', justifyContent: 'center' },
+  brand: { color: COLORS.ink, fontSize: 15, fontWeight: '700', lineHeight: 18 },
+  topBarSubtitle: { color: COLORS.muted, fontSize: 9, fontWeight: '600', letterSpacing: 0.8 },
+  topBarRight: { alignItems: 'flex-end', gap: 4 },
+  requestIndex: { color: COLORS.mutedDark, fontSize: 11, fontWeight: '600' },
+  retryBadgeTop: { backgroundColor: COLORS.soft, paddingHorizontal: 7, paddingVertical: 2, borderRadius: 7 },
+  retryBadgeTopText: { color: COLORS.mutedDark, fontSize: 9, fontWeight: '700', letterSpacing: 0.4 },
+  main: { flex: 1, flexDirection: 'row', backgroundColor: COLORS.white },
+  leftPanel: { width: 84, flexGrow: 0, flexShrink: 0, backgroundColor: COLORS.white },
+  leftContent: { alignItems: 'center', paddingHorizontal: 6, paddingTop: 18, paddingBottom: 18, gap: 8 },
+  fareBlock: { alignItems: 'center', width: '100%' },
+  fareLabel: { color: COLORS.muted, fontSize: 9, fontWeight: '600', letterSpacing: 1 },
+  fareValue: { color: COLORS.ink, fontSize: 18, fontWeight: '700', marginTop: 2 },
+  autoDismiss: { color: COLORS.muted, fontSize: 10, fontWeight: '500', textAlign: 'center' },
+  rightPanel: { flex: 1, backgroundColor: COLORS.white },
+  rightPanelContent: { padding: 12, gap: 10, paddingBottom: 18 },
+  routeCard: { backgroundColor: COLORS.soft, borderRadius: 14, padding: 12, paddingBottom: 8 },
+  routeHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 },
+  routeTitle: { fontSize: 10, fontWeight: '700', color: COLORS.muted, letterSpacing: 0.7 },
+  routeDistance: { fontSize: 12, fontWeight: '700', color: COLORS.ink },
+  stopRow: { flexDirection: 'row' },
+  stopMarkerCol: { width: 14, alignItems: 'center' },
+  pickupDot: { width: 9, height: 9, borderRadius: 5, backgroundColor: COLORS.mutedDark, marginTop: 4 },
+  stopConnector: { width: 1, flex: 1, minHeight: 22, backgroundColor: '#E5E7EB', marginVertical: 4 },
+  dropDot: { width: 10, height: 10, borderRadius: 5, backgroundColor: COLORS.white, borderWidth: 1.2, borderColor: COLORS.mutedDark, marginTop: 4, alignItems: 'center', justifyContent: 'center' },
+  dropDotInner: { width: 4, height: 4, borderRadius: 2, backgroundColor: COLORS.mutedDark },
+  stopContent: { flex: 1, marginLeft: 9, paddingBottom: 8 },
+  stopLabel: { fontSize: 9, fontWeight: '700', color: COLORS.muted, letterSpacing: 0.7, marginBottom: 2 },
+  stopAddress: { fontSize: 13, fontWeight: '600', color: COLORS.ink, lineHeight: 18 },
+  seeMoreFade: { marginTop: 8, height: 10, shadowColor: '#000', shadowOffset: { width: 0, height: -4 }, shadowOpacity: 0.06, shadowRadius: 8, elevation: 2 },
+  seeMoreClick: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4, paddingVertical: 6 },
+  seeMoreText: { color: COLORS.ink, fontSize: 12.5, fontWeight: '700' },
+  customerCard: { flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: COLORS.soft, borderRadius: 12, padding: 10 },
+  avatar: { width: 44, height: 44, borderRadius: 22 },
+  avatarPlaceholder: { width: 44, height: 44, borderRadius: 22, backgroundColor: COLORS.white, alignItems: 'center', justifyContent: 'center' },
+  avatarInitial: { color: COLORS.ink, fontSize: 18, fontWeight: '700' },
+  customerInfo: { flex: 1 },
+  customerName: { color: COLORS.ink, fontSize: 15, fontWeight: '700' },
+  serviceType: { color: COLORS.mutedDark, fontSize: 11, fontWeight: '600', marginTop: 1 },
+  customerSub: { color: COLORS.muted, fontSize: 11, fontWeight: '500', marginTop: 2 },
+  bookingIdChip: { backgroundColor: COLORS.white, paddingHorizontal: 7, paddingVertical: 3, borderRadius: 8 },
+  bookingIdText: { color: COLORS.mutedDark, fontSize: 10, fontWeight: '600' },
+  retryRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, backgroundColor: COLORS.soft, borderRadius: 10, paddingVertical: 7 },
+  retryRowText: { color: COLORS.mutedDark, fontSize: 11, fontWeight: '600' },
+  bookingDetails: { backgroundColor: COLORS.soft, borderRadius: 12, padding: 11, gap: 8 },
+  detailsTitle: { fontSize: 10, fontWeight: '700', color: COLORS.muted, letterSpacing: 0.5 },
+  bookingDetailRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 10 },
+  bookingDetailLabel: { fontSize: 11, fontWeight: '500', color: COLORS.muted, textTransform: 'uppercase' },
+  bookingDetailValue: { fontSize: 12, fontWeight: '600', color: COLORS.ink, textAlign: 'right', flex: 1 },
+  actionRow: { flexDirection: 'row', gap: 8, marginTop: 2, paddingTop: 10 },
+  buttonWrap: { flex: 1 },
+  acceptWrap: { flex: 1.4 },
+  rejectButton: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5, height: 48, borderRadius: 12, backgroundColor: COLORS.soft },
+  rejectText: { color: COLORS.mutedDark, fontSize: 13.5, fontWeight: '700' },
+  acceptButton: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5, height: 48, borderRadius: 12, backgroundColor: '#EDEFF2' },
+  acceptText: { color: COLORS.ink, fontSize: 14, fontWeight: '700' },
+  buttonDisabled: { opacity: 0.6 },
 });
 
 export default RideRequestCard;

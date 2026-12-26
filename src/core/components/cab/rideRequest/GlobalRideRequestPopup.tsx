@@ -1,34 +1,147 @@
 // src/core/components/cab/rideRequest/GlobalRideRequestPopup.tsx
-
-import React, {
-  useEffect,
-  useRef,
-  useState,
-  useCallback,
-  useMemo,
-} from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import {
   View,
   Text,
   StyleSheet,
   ScrollView,
-  Platform,
-  Dimensions,
   TouchableOpacity,
   SafeAreaView,
-  PanResponder,
-  Animated,
+  StatusBar,
+  Platform,
 } from 'react-native';
-import Icon from 'react-native-vector-icons/MaterialIcons';
+import Icon from 'react-native-vector-icons/Ionicons';
 import { useRideRequestContext } from '../../../contexts/rideRequest/RideRequestContext';
 import RideRequestCard from './RideRequestCard';
+import { RideRequest } from '../../../types/RideTypes';
 
-const { height: SCREEN_HEIGHT, width: SCREEN_WIDTH } = Dimensions.get('window');
-const MINI_HEIGHT = 64;
-const MAX_HEIGHT = SCREEN_HEIGHT * 0.9;
-const BOTTOM_SAFE = Platform.OS === 'ios' ? 34 : 0;
-const TOP_SAFE = Platform.OS === 'ios' ? 47 : 0;
-const MINI_WIDTH = 200;
+const COLORS = {
+  white: '#FFFFFF',
+  ink: '#111827',
+  muted: '#6B7280',
+  blue: '#2563EB',
+  blueLight: '#DBEAFE',
+  soft: '#F9FAFB',
+};
+
+const MAX_TIME = 20;
+const TOP_SPACER_HEIGHT = Platform.OS === 'android' ? StatusBar.currentHeight ?? 24 : 0;
+const TIMER_SIZE = 48;
+
+// Pehle wala circular timer - SEC ke around ghoomta hai
+const CircularTimer = ({
+  progress,
+  seconds,
+  urgent,
+}: {
+  progress: number;
+  seconds: number;
+  urgent: boolean;
+}) => {
+  const size = TIMER_SIZE;
+  const clamped = Math.max(0, Math.min(1, progress));
+  const rightDeg = clamped >= 0.5 ? 0 : -(0.5 - clamped) * 360;
+  const leftDeg = clamped >= 0.5 ? -(1 - clamped) * 360 : -180;
+  const strokeWidth = 4;
+  const innerSize = size - strokeWidth * 2;
+
+  return (
+    <View
+      style={{
+        width: size,
+        height: size,
+        borderRadius: size / 2,
+        backgroundColor: COLORS.blueLight,
+        position: 'relative',
+        overflow: 'hidden',
+        shadowColor: COLORS.blue,
+        shadowOffset: { width: 0, height: 0 },
+        shadowOpacity: urgent ? 0.28 : 0.14,
+        shadowRadius: 8,
+        elevation: 2,
+      }}
+    >
+      {/* Right half */}
+      <View style={{ position: 'absolute', top: 0, right: 0, width: size / 2, height: size, overflow: 'hidden' }}>
+        <View style={{ width: size, height: size, position: 'absolute', right: 0, top: 0, transform: [{ rotate: `${rightDeg}deg` }] }}>
+          <View style={{ position: 'absolute', right: 0, top: 0, width: size / 2, height: size, backgroundColor: COLORS.blue, borderTopRightRadius: size / 2, borderBottomRightRadius: size / 2 }} />
+        </View>
+      </View>
+      {/* Left half */}
+      <View style={{ position: 'absolute', top: 0, left: 0, width: size / 2, height: size, overflow: 'hidden' }}>
+        <View style={{ width: size, height: size, position: 'absolute', left: 0, top: 0, transform: [{ rotate: `${leftDeg}deg` }] }}>
+          <View style={{ position: 'absolute', left: 0, top: 0, width: size / 2, height: size, backgroundColor: COLORS.blue, borderTopLeftRadius: size / 2, borderBottomLeftRadius: size / 2 }} />
+        </View>
+      </View>
+      {/* Center - SEC */}
+      <View
+        style={{
+          position: 'absolute',
+          top: strokeWidth,
+          left: strokeWidth,
+          width: innerSize,
+          height: innerSize,
+          borderRadius: innerSize / 2,
+          backgroundColor: COLORS.white,
+          alignItems: 'center',
+          justifyContent: 'center',
+        }}
+      >
+        <Text style={styles.leftTimerText}>{seconds}</Text>
+        <Text style={styles.leftTimerLabel}>SEC</Text>
+      </View>
+    </View>
+  );
+};
+
+const LeftTimerItem = ({
+  request,
+  isActive,
+  onPress,
+}: {
+  request: RideRequest;
+  isActive: boolean;
+  onPress: () => void;
+}) => {
+  const getDeadline = () => {
+    if (request.expiresAt) {
+      const p = Date.parse(request.expiresAt);
+      if (Number.isFinite(p)) return p;
+    }
+    return Date.now() + MAX_TIME * 1000;
+  };
+  const deadlineRef = useRef(getDeadline());
+  const [remainingMs, setRemainingMs] = useState(() => Math.max(0, deadlineRef.current - Date.now()));
+
+  useEffect(() => {
+    const id = setInterval(() => {
+      setRemainingMs(Math.max(0, deadlineRef.current - Date.now()));
+    }, 200);
+    return () => clearInterval(id);
+  }, []);
+
+  const seconds = Math.ceil(remainingMs / 1000);
+  const progress = Math.max(0, Math.min(1, remainingMs / (MAX_TIME * 1000)));
+  const urgent = seconds <= 5 && seconds > 0;
+
+  return (
+    <TouchableOpacity
+      style={[styles.leftItem, isActive && styles.leftItemActive]}
+      onPress={onPress}
+      activeOpacity={0.85}
+    >
+      {/* Circular timer - horizontal line hata di */}
+      <CircularTimer progress={progress} seconds={seconds} urgent={urgent} />
+
+      <Text style={styles.leftFareLabel}>FARE</Text>
+      <Text style={styles.leftFareValue}>₹{request.fare}</Text>
+      <Text style={styles.leftName} numberOfLines={1}>
+        {request.customer?.name || 'Customer'}
+      </Text>
+      {isActive ? <View style={styles.leftActiveDot} /> : null}
+    </TouchableOpacity>
+  );
+};
 
 const GlobalRideRequestPopup: React.FC = () => {
   const {
@@ -40,403 +153,163 @@ const GlobalRideRequestPopup: React.FC = () => {
     isForeground,
   } = useRideRequestContext();
 
-  const [isExpanded, setIsExpanded] = useState(true);
-  const [isDragging, setIsDragging] = useState(false);
-  const [showTooltip, setShowTooltip] = useState(true);
+  const [selectedRequestId, setSelectedRequestId] = useState<string | null>(null);
+  const rightScrollRef = useRef<React.ElementRef<typeof ScrollView>>(null);
+  const leftScrollRef = useRef<React.ElementRef<typeof ScrollView>>(null);
+  const itemLayouts = useRef<Map<string, number>>(new Map());
 
-  // ✅ Animations
-  const pulseAnim = useRef(new Animated.Value(1)).current;
-  const tooltipFade = useRef(new Animated.Value(1)).current;
-
-  // ✅ Position refs for drag
-  const miniPositionRef = useRef({
-    x: SCREEN_WIDTH / 2 - MINI_WIDTH / 2,
-    y: SCREEN_HEIGHT - MINI_HEIGHT - BOTTOM_SAFE - 30,
-  });
-  const [miniPosition, setMiniPosition] = useState(miniPositionRef.current);
-
-  const startTouchRef = useRef({ x: 0, y: 0 });
-  const startPosRef = useRef({ x: 0, y: 0 });
-
-  // ✅ Double click detection
-  const lastTapRef = useRef<number>(0);
-  const dragActiveRef = useRef<boolean>(false);
-
-  // ✅ Pulse Animation
   useEffect(() => {
-    Animated.loop(
-      Animated.sequence([
-        Animated.timing(pulseAnim, {
-          toValue: 1.04,
-          duration: 1000,
-          useNativeDriver: true,
-        }),
-        Animated.timing(pulseAnim, {
-          toValue: 1,
-          duration: 1000,
-          useNativeDriver: true,
-        }),
-      ]),
-    ).start();
-
-    return () => {
-      pulseAnim.stopAnimation();
-    };
-  }, []);
-
-  // ✅ Tooltip - 8 minutes (480 seconds)
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      Animated.timing(tooltipFade, {
-        toValue: 0,
-        duration: 800,
-        useNativeDriver: true,
-      }).start(() => setShowTooltip(false));
-    }, 480000);
-    return () => clearTimeout(timer);
-  }, []);
-
-  // ✅ PanResponder for mini bar drag
-  const panResponder = useRef(
-    PanResponder.create({
-      onStartShouldSetPanResponder: () => true,
-      onMoveShouldSetPanResponder: () => true,
-      onPanResponderGrant: evt => {
-        setIsDragging(true);
-        dragActiveRef.current = true;
-        const touch = evt.nativeEvent;
-        startTouchRef.current = { x: touch.pageX, y: touch.pageY };
-        startPosRef.current = {
-          x: miniPositionRef.current.x,
-          y: miniPositionRef.current.y,
-        };
-      },
-      onPanResponderMove: evt => {
-        const touch = evt.nativeEvent;
-        const deltaX = touch.pageX - startTouchRef.current.x;
-        const deltaY = touch.pageY - startTouchRef.current.y;
-
-        const maxX = SCREEN_WIDTH - MINI_WIDTH - 10;
-        const minY = TOP_SAFE + 10;
-        const maxY = SCREEN_HEIGHT - MINI_HEIGHT - BOTTOM_SAFE - 10;
-
-        let newX = startPosRef.current.x + deltaX;
-        let newY = startPosRef.current.y + deltaY;
-
-        newX = Math.max(10, Math.min(newX, maxX));
-        newY = Math.max(minY, Math.min(newY, maxY));
-
-        miniPositionRef.current = { x: newX, y: newY };
-        setMiniPosition({ x: newX, y: newY });
-      },
-      onPanResponderRelease: () => {
-        setIsDragging(false);
-        dragActiveRef.current = false;
-        const snapX =
-          miniPositionRef.current.x < SCREEN_WIDTH / 2
-            ? 10
-            : SCREEN_WIDTH - MINI_WIDTH - 10;
-        miniPositionRef.current.x = snapX;
-        setMiniPosition(prev => ({ ...prev, x: snapX }));
-      },
-    }),
-  ).current;
-
-  // ✅ Handle tap with double-click detection
-  const handleMiniBarPress = useCallback(() => {
-    const now = Date.now();
-    const timeSinceLastTap = now - lastTapRef.current;
-
-    if (timeSinceLastTap < 300) {
-      setIsExpanded(!isExpanded);
-      lastTapRef.current = 0;
-    } else {
-      lastTapRef.current = now;
+    if (rideRequests.length === 0) {
+      setSelectedRequestId(null);
+      return;
     }
-  }, [isExpanded]);
+    if (!selectedRequestId || !rideRequests.some(r => r.requestId === selectedRequestId)) {
+      setSelectedRequestId(rideRequests[0].requestId);
+    }
+  }, [rideRequests, selectedRequestId]);
 
-  // ✅ Stable callbacks for cards
-  const handleAccept = useCallback(
-    (requestId: string) => {
-      acceptRide(requestId);
+  const handleAccept = useCallback((id: string) => acceptRide(id), [acceptRide]);
+  const handleReject = useCallback((id: string) => rejectRide(id), [rejectRide]);
+  const handleTimeout = useCallback((id: string) => dismissRequest(id), [dismissRequest]);
+
+  const handleLeftPress = useCallback(
+    (requestId: string, index: number) => {
+      setSelectedRequestId(requestId);
+      setTimeout(() => {
+        const y = itemLayouts.current.get(requestId);
+        if (y !== undefined) {
+          rightScrollRef.current?.scrollTo({ y, animated: true });
+        } else {
+          rightScrollRef.current?.scrollTo({ y: index * 520, animated: true });
+        }
+      }, 50);
     },
-    [acceptRide],
+    [],
   );
 
-  const handleReject = useCallback(
-    (requestId: string) => {
-      rejectRide(requestId);
-    },
-    [rejectRide],
-  );
+  if (!isForeground || rideRequests.length === 0) return null;
 
-  const handleTimeout = useCallback(
-    (requestId: string) => {
-      dismissRequest(requestId);
-    },
-    [dismissRequest],
-  );
-
-  // ✅ Memoize cards with proper unique keys
-  const renderCards = useMemo(() => {
-    // ✅ Use requestId as key, fallback to index only if no requestId
-    return rideRequests.map((request, index) => {
-      const key =
-        request.requestId || `ride-${index}-${Date.now()}-${Math.random()}`;
-      return (
-        <RideRequestCard
-          key={key}
-          request={request}
-          index={index}
-          onAccept={() => handleAccept(request.requestId)}
-          onReject={() => handleReject(request.requestId)}
-          onTimeout={() => handleTimeout(request.requestId)}
-        />
-      );
-    });
-  }, [rideRequests, handleAccept, handleReject, handleTimeout]);
-
-  if (!isForeground || rideRequests.length === 0) {
-    return null;
-  }
+  const selectedIndex = rideRequests.findIndex(r => r.requestId === selectedRequestId);
 
   return (
-    <SafeAreaView style={styles.safeArea} pointerEvents="box-none">
-      {isExpanded ? (
-        <View
-          style={[
-            styles.container,
-            {
-              bottom: 0,
-              left: 0,
-              width: '100%',
-              height: MAX_HEIGHT + BOTTOM_SAFE,
-              borderTopLeftRadius: 28,
-              borderTopRightRadius: 28,
-            },
-          ]}
-        >
-          <TouchableOpacity
-            style={styles.dragHandle}
-            onPress={() => setIsExpanded(false)}
-            activeOpacity={0.8}
-          >
-            <View style={styles.dragBar} />
-            <View style={styles.miniContent}>
-              <Icon name="expand-less" size={20} color="#6b7280" />
-              <Text style={styles.collapseText}>Collapse</Text>
-            </View>
-          </TouchableOpacity>
+    <View style={styles.screen}>
+      <StatusBar barStyle="dark-content" />
+      <SafeAreaView style={styles.topSafe}>
+        <View style={styles.topSpacer} />
+      </SafeAreaView>
 
-          <View style={styles.popupContent}>
-            <View style={styles.header}>
-              <View style={styles.headerLeft}>
-                <Icon name="car-rental" size={24} color="#10b981" />
-                <Text style={styles.headerTitle}>New Ride Requests</Text>
-              </View>
-              <View style={styles.countBadge}>
-                <Text style={styles.countText}>{requestCount}</Text>
-              </View>
-            </View>
-
-            <ScrollView
-              style={styles.scrollView}
-              showsVerticalScrollIndicator={true}
-              contentContainerStyle={styles.scrollContent}
-              bounces={true}
-            >
-              {renderCards}
-            </ScrollView>
+      <View style={styles.header}>
+        <View style={styles.headerLeft}>
+          <View style={styles.headerIcon}>
+            <Icon name="car-sport" size={20} color={COLORS.ink} />
+          </View>
+          <View style={styles.headerText}>
+            <Text style={styles.headerTitle}>New Ride Requests</Text>
+            <Text style={styles.headerSub}>
+              {selectedIndex >= 0
+                ? `Showing ${selectedIndex + 1} of ${requestCount}`
+                : `${requestCount} request${requestCount > 1 ? 's' : ''}`}
+            </Text>
           </View>
         </View>
-      ) : (
-        <Animated.View
-          style={[
-            styles.miniContainer,
-            {
-              left: miniPosition.x,
-              top: miniPosition.y,
-              transform: [{ scale: pulseAnim }],
-              opacity: isDragging ? 0.85 : 1,
-            },
-          ]}
-          {...panResponder.panHandlers}
-        >
-          <TouchableOpacity
-            style={styles.miniDragHandle}
-            onPress={handleMiniBarPress}
-            activeOpacity={0.7}
-          >
-            <View style={styles.miniDragBar} />
-            <View style={styles.miniContent}>
-              <Icon name="car-rental" size={20} color="#10b981" />
-              <Text style={styles.miniText}>
-                {requestCount} Ride{requestCount > 1 ? 's' : ''}
-              </Text>
-              <Icon name="expand-more" size={20} color="#6b7280" />
-            </View>
+        <View style={styles.countBadge}>
+          <Text style={styles.countText}>{requestCount}</Text>
+        </View>
+      </View>
 
-            {showTooltip && (
-              <Animated.View style={[styles.tooltip, { opacity: tooltipFade }]}>
-                <Text style={styles.tooltipText}>
-                  Drag to move · Double tap to open
-                </Text>
-              </Animated.View>
-            )}
-          </TouchableOpacity>
-        </Animated.View>
-      )}
-    </SafeAreaView>
+      <View style={styles.mainRow}>
+        <ScrollView
+          ref={leftScrollRef}
+          style={styles.leftPanel}
+          contentContainerStyle={styles.leftContent}
+          showsVerticalScrollIndicator={false}
+        >
+          {rideRequests.map((request, idx) => (
+            <LeftTimerItem
+              key={request.requestId}
+              request={request}
+              isActive={request.requestId === selectedRequestId}
+              onPress={() => handleLeftPress(request.requestId, idx)}
+            />
+          ))}
+        </ScrollView>
+
+        <ScrollView
+          ref={rightScrollRef}
+          style={styles.rightPanel}
+          contentContainerStyle={styles.rightContent}
+          showsVerticalScrollIndicator={false}
+        >
+          {rideRequests.map((request, index) => {
+            const isVisible = request.requestId === selectedRequestId;
+            return (
+              <View
+                key={request.requestId}
+                style={[styles.rightCardWrap, isVisible && styles.rightCardActive]}
+                onLayout={e => {
+                  itemLayouts.current.set(request.requestId, e.nativeEvent.layout.y);
+                }}
+              >
+                <RideRequestCard
+                  request={request}
+                  index={index}
+                  compact
+                  onAccept={() => handleAccept(request.requestId)}
+                  onReject={() => handleReject(request.requestId)}
+                  onTimeout={() => handleTimeout(request.requestId)}
+                />
+              </View>
+            );
+          })}
+        </ScrollView>
+      </View>
+
+      <SafeAreaView style={styles.bottomSafe} />
+    </View>
   );
 };
 
 const styles = StyleSheet.create({
-  safeArea: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    bottom: 0,
-    pointerEvents: 'box-none',
-    zIndex: 9999,
-  },
-  container: {
-    position: 'absolute',
-    backgroundColor: '#ffffff',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: -6 },
-    shadowOpacity: 0.15,
-    shadowRadius: 20,
-    elevation: 15,
-    overflow: 'hidden',
-    zIndex: 9999,
-  },
-  miniContainer: {
-    position: 'absolute',
-    backgroundColor: '#ffffff',
-    borderRadius: 24,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.15,
-    shadowRadius: 16,
-    elevation: 10,
-    zIndex: 9999,
-    width: MINI_WIDTH,
-    minHeight: MINI_HEIGHT,
-    borderWidth: 1,
-    borderColor: '#e8ecf0',
-  },
-  dragHandle: {
-    paddingVertical: 12,
-    paddingHorizontal: 16,
-    alignItems: 'center',
-    borderBottomWidth: 1,
-    borderBottomColor: '#f0f0f0',
-    minHeight: 60,
-    backgroundColor: '#ffffff',
-    borderTopLeftRadius: 28,
-    borderTopRightRadius: 28,
-  },
-  miniDragHandle: {
-    paddingVertical: 10,
-    paddingHorizontal: 16,
-    alignItems: 'center',
-    backgroundColor: '#ffffff',
-    borderRadius: 24,
-    minHeight: MINI_HEIGHT,
-    justifyContent: 'center',
-    position: 'relative',
-  },
-  dragBar: {
-    width: 44,
-    height: 5,
-    borderRadius: 3,
-    backgroundColor: '#d1d5db',
-    marginBottom: 8,
-  },
-  miniDragBar: {
-    width: 36,
-    height: 4,
-    borderRadius: 2,
-    backgroundColor: '#d1d5db',
-    marginBottom: 6,
-  },
-  miniContent: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-  },
-  miniText: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: '#1f2937',
-  },
-  collapseText: {
-    fontSize: 14,
-    fontWeight: '500',
-    color: '#6b7280',
-  },
-  popupContent: {
-    flex: 1,
-    backgroundColor: '#f8fafc',
-  },
+  screen: { ...StyleSheet.absoluteFill, flex: 1, backgroundColor: COLORS.white },
+  topSafe: { backgroundColor: COLORS.white },
+  topSpacer: { height: TOP_SPACER_HEIGHT, backgroundColor: COLORS.white },
+  bottomSafe: { backgroundColor: COLORS.white },
   header: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingHorizontal: 18,
-    paddingVertical: 14,
-    backgroundColor: '#ffffff',
-    borderBottomWidth: 1,
-    borderBottomColor: '#f0f0f0',
+    flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center',
+    paddingHorizontal: 14, paddingVertical: 12, backgroundColor: COLORS.white,
+    flexShrink: 0,
   },
-  headerLeft: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
+  headerLeft: { flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 },
+  headerIcon: {
+    width: 38, height: 38, borderRadius: 12, backgroundColor: COLORS.soft,
+    alignItems: 'center', justifyContent: 'center',
   },
-  headerTitle: {
-    fontSize: 18,
-    fontWeight: '700',
-    color: '#1f2937',
-  },
+  headerText: { flex: 1 },
+  headerTitle: { color: COLORS.ink, fontSize: 16, fontWeight: '800', lineHeight: 19 },
+  headerSub: { color: COLORS.muted, fontSize: 11, fontWeight: '600', marginTop: 2 },
   countBadge: {
-    backgroundColor: '#10b981',
-    paddingHorizontal: 14,
-    paddingVertical: 5,
-    borderRadius: 22,
-    minWidth: 32,
-    alignItems: 'center',
+    backgroundColor: COLORS.soft, paddingHorizontal: 12, paddingVertical: 6, borderRadius: 20,
+    minWidth: 36, alignItems: 'center', justifyContent: 'center',
   },
-  countText: {
-    color: '#ffffff',
-    fontSize: 14,
-    fontWeight: '700',
+  countText: { color: COLORS.ink, fontSize: 14, fontWeight: '800' },
+  mainRow: { flex: 1, flexDirection: 'row', backgroundColor: COLORS.white, minHeight: 0 },
+  leftPanel: { width: 96, flexGrow: 0, flexShrink: 0, backgroundColor: COLORS.white },
+  leftContent: { padding: 8, gap: 8, paddingBottom: 16 },
+  leftItem: {
+    backgroundColor: COLORS.white, borderRadius: 14,
+    paddingVertical: 12, paddingHorizontal: 6, alignItems: 'center', gap: 4, position: 'relative',
   },
-  scrollView: {
-    flex: 1,
-  },
-  scrollContent: {
-    paddingHorizontal: 16,
-    paddingBottom: 40,
-    paddingTop: 8,
-  },
-  tooltip: {
-    position: 'absolute',
-    top: -28,
-    backgroundColor: 'rgba(0,0,0,0.75)',
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 8,
-    alignSelf: 'center',
-  },
-  tooltipText: {
-    color: '#ffffff',
-    fontSize: 10,
-    fontWeight: '500',
-    letterSpacing: 0.3,
-  },
+  leftItemActive: { backgroundColor: COLORS.soft },
+  leftTimerText: { fontSize: 15, fontWeight: '700', color: COLORS.ink, lineHeight: 18 },
+  leftTimerLabel: { fontSize: 8, fontWeight: '600', letterSpacing: 1, color: COLORS.muted },
+  leftFareLabel: { color: COLORS.muted, fontSize: 9, fontWeight: '600', letterSpacing: 1, marginTop: 2 },
+  leftFareValue: { color: COLORS.ink, fontSize: 17, fontWeight: '700' },
+  leftName: { color: COLORS.muted, fontSize: 10, fontWeight: '500', textAlign: 'center', maxWidth: '100%' },
+  leftActiveDot: { position: 'absolute', top: 8, right: 8, width: 8, height: 8, borderRadius: 4, backgroundColor: COLORS.blue },
+  rightPanel: { flex: 1, backgroundColor: COLORS.white },
+  rightContent: { padding: 10, gap: 12, paddingBottom: 20 },
+  rightCardWrap: { backgroundColor: COLORS.white, borderRadius: 14, overflow: 'hidden', opacity: 0.7 },
+  rightCardActive: { backgroundColor: COLORS.white, opacity: 1 },
 });
 
 export default GlobalRideRequestPopup;

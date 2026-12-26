@@ -70,10 +70,9 @@ export interface RideRequestCallbacks {
 
 class RideRequestSocketHandler {
   private static instance: RideRequestSocketHandler;
-  private isRegistered: boolean = false;
+  private isRegistered = false;
   private listeners: Map<string, Set<Function>> = new Map();
 
-  // Handler references for cleanup
   private newRideHandler: ((data: any) => void) | null = null;
   private acceptedHandler: ((data: any) => void) | null = null;
   private rejectedHandler: ((data: any) => void) | null = null;
@@ -90,66 +89,41 @@ class RideRequestSocketHandler {
     return RideRequestSocketHandler.instance;
   }
 
-  /**
-   * Register socket listeners for ride request events
-   */
   register(): void {
     if (this.isRegistered) {
-      console.log('[RideRequestSocketHandler] Already registered');
       return;
     }
 
-    console.log('[RideRequestSocketHandler] Registering ride request listeners...');
-
-    // ============================================================
-    // NEW RIDE REQUEST
-    // ============================================================
     this.newRideHandler = (data: NewRideRequestData) => {
       console.log('[RideRequestSocketHandler] 🚗 New ride request:', data);
       this.emitEvent(SOCKET_EVENTS.NEW_RIDE_REQUEST, data);
     };
 
-    // ============================================================
-    // RIDE ACCEPTED
-    // ============================================================
     this.acceptedHandler = (data: RideAcceptedData) => {
       console.log('[RideRequestSocketHandler] ✅ Ride accepted:', data);
       this.emitEvent(SOCKET_EVENTS.RIDE_ACCEPTED, data);
     };
 
-    // ============================================================
-    // RIDE REJECTED
-    // ============================================================
     this.rejectedHandler = (data: RideRejectedData) => {
       console.log('[RideRequestSocketHandler] ❌ Ride rejected:', data);
       this.emitEvent(SOCKET_EVENTS.RIDE_REJECTED, data);
     };
 
-    // ============================================================
-    // DRIVER TIMEOUT
-    // ============================================================
     this.timeoutHandler = (data: DriverTimeoutData) => {
       console.log('[RideRequestSocketHandler] ⏰ Driver timeout:', data);
       this.emitEvent(SOCKET_EVENTS.DRIVER_TIMEOUT, data);
     };
 
-    // ============================================================
-    // NO DRIVER FOUND
-    // ============================================================
     this.noDriverHandler = (data: NoDriverFoundData) => {
       console.log('[RideRequestSocketHandler] ❌ No driver found:', data);
       this.emitEvent('no-driver-found', data);
     };
 
-    // ============================================================
-    // ERROR HANDLING
-    // ============================================================
     this.errorHandler = (data: { message: string }) => {
       console.log('[RideRequestSocketHandler] ❌ Error:', data);
       this.emitEvent('ride-request-error', data);
     };
 
-    // Register with socketService
     socketService.on(SOCKET_EVENTS.NEW_RIDE_REQUEST, this.newRideHandler);
     socketService.on(SOCKET_EVENTS.RIDE_ACCEPTED, this.acceptedHandler);
     socketService.on(SOCKET_EVENTS.RIDE_REJECTED, this.rejectedHandler);
@@ -161,16 +135,8 @@ class RideRequestSocketHandler {
     console.log('[RideRequestSocketHandler] ✅ Registered');
   }
 
-  /**
-   * Unregister socket listeners
-   */
   unregister(): void {
-    if (!this.isRegistered) {
-      console.log('[RideRequestSocketHandler] Not registered');
-      return;
-    }
-
-    console.log('[RideRequestSocketHandler] Unregistering...');
+    if (!this.isRegistered) return;
 
     if (this.newRideHandler) {
       socketService.off(SOCKET_EVENTS.NEW_RIDE_REQUEST, this.newRideHandler);
@@ -202,9 +168,6 @@ class RideRequestSocketHandler {
     console.log('[RideRequestSocketHandler] ✅ Unregistered');
   }
 
-  /**
-   * Subscribe to ride request events
-   */
   on<T = any>(event: string, callback: (data: T) => void): void {
     if (!this.listeners.has(event)) {
       this.listeners.set(event, new Set());
@@ -212,9 +175,6 @@ class RideRequestSocketHandler {
     this.listeners.get(event)!.add(callback as Function);
   }
 
-  /**
-   * Unsubscribe from ride request events
-   */
   off<T = any>(event: string, callback: (data: T) => void): void {
     const callbacks = this.listeners.get(event);
     if (callbacks) {
@@ -223,32 +183,28 @@ class RideRequestSocketHandler {
     }
   }
 
-  /**
-   * Emit event to subscribers
-   */
   private emitEvent(event: string, ...args: any[]): void {
     const callbacks = this.listeners.get(event);
     if (callbacks) {
-      callbacks.forEach(cb => cb(...args));
+      callbacks.forEach((cb) => cb(...args));
     }
   }
 
   /**
-   * Emit driver response (accept/reject)
+   * Emit driver response. Returns the result of the socket emission.
+   * The backend derives driverId from the authenticated socket — we
+   * do NOT send it. Kept async for API compatibility.
    */
-  emitDriverResponse(
+  async emitDriverResponse(
     requestId: string,
     status: 'accepted' | 'rejected',
-    driverId: string
-  ): void {
+  ): Promise<{ ok: boolean; reason?: string }> {
     console.log('[RideRequestSocketHandler] 📤 Emitting driver response:', {
       requestId,
       status,
-      driverId,
     });
-    socketService.driverResponse(requestId, status, driverId);
+    return socketService.driverResponse(requestId, status);
   }
 }
 
-// Singleton export
 export const rideRequestSocketHandler = RideRequestSocketHandler.getInstance();

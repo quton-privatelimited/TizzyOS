@@ -129,7 +129,7 @@ const AppNavigator = forwardRef<
         <Stack.Screen name="Settings" component={SettingsScreen} />
 
         {/* Shop Screens */}
-        <Stack.Screen name="ShopDetails" component={ShopScreen} />
+        <Stack.Screen name="Browse" component={ShopScreen} />
         <Stack.Screen name="ApplySeller" component={ApplySellerScreen} />
         <Stack.Screen name="SellerStatus" component={SellerStatus} />
         <Stack.Screen name="ProductListing" component={ProductListingScreen} />

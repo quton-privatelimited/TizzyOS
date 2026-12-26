@@ -25,7 +25,7 @@ import { TIZZYOS_API_BASE_URL } from '../../../../api/connections/snippet/apiBas
 // ======================================================
 // TIZZYOS LOGO ASSET
 // ======================================================
-const TIZZYOS_LOGO = require('../../../../assets/images/tizzy-logo.jpg');
+const TIZZYOS_LOGO = require('../../../../assets/images/tizzyos.png');
 
 // ======================================================
 // TYPES

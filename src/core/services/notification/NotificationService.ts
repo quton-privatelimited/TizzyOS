@@ -36,18 +36,11 @@ class NotificationService {
       await ringtoneService.setup();
       await this.requestPermissions();
       this.setupFCMListeners();
-      this.setupNotifeeListeners();
+      this.setupNotifeeForegroundListeners();
+      this.setupNotifeeBackgroundHandlerOnce();
 
       getMessaging().setBackgroundMessageHandler(async remoteMessage => {
         await this.handleBackgroundMessage(remoteMessage);
-      });
-
-      notifee.onBackgroundEvent(async ({ type, detail }) => {
-        if (type === EventType.ACTION_PRESS) {
-          const actionId = detail.pressAction?.id || '';
-          const data = detail.notification?.data || {};
-          await rideRequestNotification.handleAction(actionId, data);
-        }
       });
 
       this.isSetup = true;
@@ -73,7 +66,7 @@ class NotificationService {
     });
   }
 
-  private setupNotifeeListeners(): void {
+  private setupNotifeeForegroundListeners(): void {
     notifee.onForegroundEvent(async ({ type, detail }) => {
       if (type === EventType.ACTION_PRESS) {
         const actionId = detail.pressAction?.id || '';
@@ -83,10 +76,29 @@ class NotificationService {
     });
   }
 
+  /**
+   * ✅ FIX: This is the ONLY global notifee.onBackgroundEvent registration
+   * in the app. Called exactly once (guarded by isSetup + this method itself).
+   */
+  private setupNotifeeBackgroundHandlerOnce(): void {
+    notifee.onBackgroundEvent(async ({ type, detail }) => {
+      if (type === EventType.ACTION_PRESS) {
+        const actionId = detail.pressAction?.id || '';
+        const data = detail.notification?.data || {};
+        console.log('[NotificationService] 📡 BACKGROUND ACTION_PRESS:', actionId);
+        await rideRequestNotification.handleAction(actionId, data);
+      } else if (type === EventType.PRESS) {
+        // ✅ Notification body tap: just opens the app, no action needed.
+        console.log('[NotificationService] 📡 BACKGROUND PRESS (body tap)');
+      }
+    });
+    console.log('[NotificationService] ✅ Background handler registered (single source of truth)');
+  }
+
   private async handleBackgroundMessage(remoteMessage: any): Promise<void> {
     console.log('📱 [FCM] BACKGROUND MESSAGE RECEIVED');
     console.log(`📱 [FCM] isAppForeground: ${this.isAppForeground}`);
-    
+
     if (remoteMessage.data?.type === 'ride_request') {
       const data = remoteMessage.data;
       console.log('📱 [FCM] ✅ Ride request in background, showing notification');
@@ -94,24 +106,14 @@ class NotificationService {
     }
   }
 
-  // ✅ PUBLIC METHOD - Called from rideRequestHandler
   async showRideRequestNotification(rideRequest: RideRequest): Promise<void> {
-    console.log('📱 [Notification] ========================================');
     console.log('📱 [Notification] showRideRequestNotification() CALLED');
-    console.log(`📱 [Notification] isAppForeground: ${this.isAppForeground}`);
-    console.log(`📱 [Notification] Request ID: ${rideRequest.requestId}`);
-    console.log(`📱 [Notification] Booking ID: ${rideRequest.booking?.bookingId}`);
-    console.log('📱 [Notification] ========================================');
 
-    // ✅ Use AppState.currentState for accurate check
     const currentState = AppState.currentState;
     const isBackground = currentState !== 'active';
-    console.log(`📱 [Notification] AppState.currentState: ${currentState}`);
-    console.log(`📱 [Notification] isBackground: ${isBackground}`);
 
-    // ✅ Only show system notification if in background
     if (isBackground) {
-      console.log('📱 [Notification] ✅ App in background, showing system notification');
+      console.log('📱 [Notification] App in background, showing system notification');
       await this.showRideRequest({
         requestId: rideRequest.requestId,
         bookingId: rideRequest.booking?.bookingId || '',
@@ -131,15 +133,9 @@ class NotificationService {
     } else {
       console.log('📱 [Notification] App in foreground, popup will handle (no notification)');
     }
-    console.log('📱 [Notification] ========================================');
   }
 
-  // ✅ PRIVATE METHOD - Called from FCM
   private async showRideRequest(data: Record<string, any>): Promise<void> {
-    console.log('📱 [Notification] showRideRequest() called from FCM');
-    console.log(`📱 [Notification] Request ID: ${data.requestId}`);
-    console.log(`📱 [Notification] Booking ID: ${data.bookingId}`);
-    
     try {
       await rideRequestNotification.showRideRequest({
         requestId: data.requestId || '',
@@ -174,23 +170,15 @@ class NotificationService {
     }
   }
 
-  // ✅ Dismiss specific request - RINGTONE STOP MAT KARO
   async dismissRideRequest(requestId?: string): Promise<void> {
-    console.log(
-      '🔔 [Notification] dismissRideRequest() called for:',
-      requestId,
-    );
     if (requestId) {
       await rideRequestNotification.dismissRequestById(requestId);
     } else {
       await rideRequestNotification.dismiss();
     }
-    // ✅ Ringtone stop nahi karenge - queue management handle karega
   }
 
-  // ✅ Dismiss all requests - YAHAN RINGTONE STOP KARO
   async dismissAllRequests(): Promise<void> {
-    console.log('🔔 [Notification] dismissAllRequests() called');
     await rideRequestNotification.dismissAllRequests();
     await ringtoneService.stopRingtone();
   }
@@ -200,7 +188,6 @@ class NotificationService {
   }
 
   async cleanup(): Promise<void> {
-    console.log('🧹 [Notification] cleanup() called');
     await rideRequestNotification.dismissAllRequests();
     await ringtoneService.cleanup();
     this.isSetup = false;

@@ -27,12 +27,21 @@ interface UseRideActionsReturn {
   clearError: () => void;
 }
 
-// Global deduplication cache for status events
 const processedStatusEvents = new Map<string, number>();
 const DEDUPLICATION_MS = 5000;
 
-// Track if accept is already in progress globally
 let acceptInProgress = false;
+
+/**
+ * How long to wait for a socket-driven acceptance (accept event or
+ * ride-status-change with status="accepted") before attempting a
+ * REST fallback. Kept well below the backend request TTL so the
+ * fallback doesn't hit "Request is no longer pending" (status=timeout).
+ */
+const SOCKET_ACCEPT_WAIT_MS = 8000;
+
+/** Extra delay after auth is confirmed, before REST fallback runs. */
+const REST_FALLBACK_DELAY_MS = 3000;
 
 export const useRideActions = (): UseRideActionsReturn => {
   const [isProcessing, setIsProcessing] = useState(false);
@@ -46,8 +55,10 @@ export const useRideActions = (): UseRideActionsReturn => {
   const navigationTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(
     null,
   );
+  const restFallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
 
-  // ✅ HOOK-LEVEL SYNCHRONOUS LOCK - Extra protection layer
   const acceptLockRef = useRef<Record<string, boolean>>({});
   const rejectLockRef = useRef<Record<string, boolean>>({});
 
@@ -60,46 +71,39 @@ export const useRideActions = (): UseRideActionsReturn => {
       clearTimeout(navigationTimeoutRef.current);
       navigationTimeoutRef.current = null;
     }
+    if (restFallbackTimerRef.current) {
+      clearTimeout(restFallbackTimerRef.current);
+      restFallbackTimerRef.current = null;
+    }
   }, []);
 
-  // ✅ FIX: navigateToRideTracking now requires quoteId and validates it
   const navigateToRideTracking = useCallback(
-    (trackingId: string, bookingId?: string, quoteId?: string) => {
-      if (hasNavigatedRef.current) {
-        console.log('[useRideActions] ⚠️ Already navigated, skipping');
-        return;
-      }
-
+    async (trackingId: string, bookingId?: string, quoteId?: string) => {
+      if (hasNavigatedRef.current) return;
       if (!trackingId) {
-        console.error('[useRideActions] ❌ Cannot navigate: No trackingId');
+        console.error('[useRideActions] ❌ No trackingId');
         return;
       }
-
-      // ✅ CRITICAL FIX: Validate quoteId - if missing, log error and return
       if (!quoteId) {
-        console.error(
-          '[useRideActions] ❌ Cannot navigate: No quoteId received from backend',
-        );
-        console.error('[useRideActions] 📦 trackingId:', trackingId);
-        console.error('[useRideActions] 📦 bookingId:', bookingId);
+        console.error('[useRideActions] ❌ No quoteId from backend');
         return;
       }
 
       hasNavigatedRef.current = true;
       cleanupListeners();
 
-      console.log(
-        '[useRideActions] 🧭 Navigating to RideTracking with trackingId:',
-        trackingId,
-      );
-      console.log('[useRideActions] 🔑 quoteId:', quoteId);
-      console.log('[useRideActions] 📦 bookingId:', bookingId);
-
-      NavigationService.navigate('RideTracking', {
-        trackingId,
-        bookingId,
-        quoteId, // ✅ quoteId is now required and validated
-      });
+      try {
+        await NavigationService.navigate('RideTracking', {
+          trackingId,
+          bookingId,
+          quoteId,
+        });
+        console.log('[useRideActions] ✅ Navigation to RideTracking completed');
+      } catch (err) {
+        console.error('[useRideActions] ❌ Navigation failed:', err);
+        hasNavigatedRef.current = false;
+        throw err;
+      }
     },
     [cleanupListeners],
   );
@@ -108,40 +112,14 @@ export const useRideActions = (): UseRideActionsReturn => {
     async (requestId: string, bookingId: string): Promise<void> => {
       const key = `${requestId}-accept`;
 
-      // ✅ GLOBAL DEDUPLICATION - Prevent duplicate accepts across instances
-      if (acceptInProgress) {
-        console.log(
-          '[useRideActions] ⏳ Accept already in progress, ignoring duplicate',
-        );
-        return;
-      }
-
-      // ✅ HOOK-LEVEL SYNCHRONOUS LOCK - Extra protection
-      if (acceptLockRef.current[requestId]) {
-        console.log(
-          '[useRideActions] ⛔ This ride is already being accepted at hook level',
-        );
-        return;
-      }
-
-      if (processedRequests.current.has(key)) {
-        console.warn('[useRideActions] ⚠️ Already processed this request');
-        return;
-      }
-
-      if (isAccepting.current) {
-        console.log('[useRideActions] ⚠️ Already accepting, ignoring');
-        return;
-      }
-
-      if (isProcessing) {
-        console.log('[useRideActions] ⚠️ Already processing, ignoring');
-        return;
-      }
+      if (acceptInProgress) return;
+      if (acceptLockRef.current[requestId]) return;
+      if (processedRequests.current.has(key)) return;
+      if (isAccepting.current) return;
+      if (isProcessing) return;
 
       console.log('[useRideActions] ✅ Accepting ride:', requestId);
 
-      // ✅ SET ALL LOCKS IMMEDIATELY
       acceptInProgress = true;
       isAccepting.current = true;
       acceptLockRef.current[requestId] = true;
@@ -153,244 +131,159 @@ export const useRideActions = (): UseRideActionsReturn => {
 
       try {
         const token = await getToken();
-        let driverId = '';
-        if (token) {
-          driverId = extractUserIdFromToken(token) || '';
+        const driverId = token ? extractUserIdFromToken(token) || '' : '';
+
+        if (!driverId) {
+          throw new Error('Could not derive driver id from token');
         }
-        console.log('[useRideActions] 👤 Driver ID:', driverId);
+
+        // If socket is not connected/authenticated, try to bring it up.
+        if (!socketService.isSocketConnected()) {
+          try {
+            await socketService.connect();
+          } catch (e) {
+            console.warn('[useRideActions] Socket reconnect failed:', e);
+          }
+        }
 
         const isSocketConnected = socketService.isSocketConnected();
-        console.log('[useRideActions] 📊 Socket connected:', isSocketConnected);
 
-        if (isSocketConnected) {
-          let trackingReceived = false;
-          let navigationDone = false;
-
-          // ✅ FIX: rideAcceptedHandler - extract quoteId properly
-          const rideAcceptedHandler = (data: any) => {
-            console.log('[useRideActions] ✅ RIDE_ACCEPTED handler triggered!');
-            console.log(
-              '[useRideActions] 📦 Data:',
-              JSON.stringify(data, null, 2),
-            );
-
-            const tid =
-              data?.trackingId || data?.tracking_id || data?.id || data?._id;
-            const bid = data?.bookingId || data?.booking_id || bookingId;
-            const qid = data?.quoteId || data?.quote_id; // ✅ Extract quoteId
-
-            console.log('[useRideActions] 🔍 Extracted trackingId:', tid);
-            console.log('[useRideActions] 🔍 Extracted quoteId:', qid);
-
-            // ✅ FIX: Validate quoteId before navigation
-            if (tid && qid && !trackingReceived && !navigationDone) {
-              trackingReceived = true;
-              navigationDone = true;
-              console.log(
-                '[useRideActions] ✅ Navigating with trackingId from accept:',
-                tid,
-              );
-              console.log('[useRideActions] 🔑 quoteId from accept:', qid);
-              navigateToRideTracking(tid, bid, qid);
-            } else if (tid && !qid) {
-              console.error(
-                '[useRideActions] ❌ RIDE_ACCEPTED missing quoteId, cannot navigate',
-              );
-            }
-          };
-
-          // ✅ FIX: statusChangeHandler - extract quoteId properly
-          const statusChangeHandler = (data: any) => {
-            console.log(
-              '[useRideActions] ✅ RIDE_STATUS_CHANGE handler triggered!',
-            );
-            console.log(
-              '[useRideActions] 📦 Data:',
-              JSON.stringify(data, null, 2),
-            );
-
-            const tid =
-              data?.trackingId || data?.tracking_id || data?.id || data?._id;
-            const qid = data?.quoteId || data?.quote_id; // ✅ Extract quoteId
-            const bid = data?.bookingId || data?.booking_id || bookingId;
-            const status = data?.status || '';
-
-            console.log('[useRideActions] 🔍 Status change - trackingId:', tid);
-            console.log('[useRideActions] 🔍 Status change - quoteId:', qid);
-
-            if (status === 'accepted' && tid) {
-              const eventKey = `${bid}:${tid}:${status}`;
-              const now = Date.now();
-              const lastProcessed = processedStatusEvents.get(eventKey);
-
-              if (lastProcessed && now - lastProcessed < DEDUPLICATION_MS) {
-                console.log(
-                  '[useRideActions] ⏭️ STATUS_EVENT_DEDUPLICATED:',
-                  eventKey,
-                  'ms ago:',
-                  now - lastProcessed,
-                );
-                return;
-              }
-
-              processedStatusEvents.set(eventKey, now);
-              console.log(
-                '[useRideActions] ✅ STATUS_EVENT_PROCESSED:',
-                eventKey,
-              );
-
-              // ✅ FIX: Validate quoteId before navigation
-              if (tid && qid && !trackingReceived && !navigationDone) {
-                trackingReceived = true;
-                navigationDone = true;
-                console.log(
-                  '[useRideActions] ✅ Navigating with trackingId from ride-status-change:',
-                  tid,
-                );
-                console.log(
-                  '[useRideActions] 🔑 quoteId from status change:',
-                  qid,
-                );
-                navigateToRideTracking(tid, bid, qid);
-              } else if (tid && !qid) {
-                console.error(
-                  '[useRideActions] ❌ RIDE_STATUS_CHANGE missing quoteId, cannot navigate',
-                );
-              }
-            }
-          };
-
-          console.log(
-            '[useRideActions] 📡 Registering listeners via handlers...',
+        if (!isSocketConnected) {
+          // Socket is truly down — REST fallback is the only path.
+          console.warn(
+            '[useRideActions] Socket not connected — using REST accept',
           );
-
-          rideRequestSocketHandler.on('accept', rideAcceptedHandler);
-          rideStatusSocketHandler.on('ride-status-change', statusChangeHandler);
-
-          cleanupRef.current = () => {
-            console.log('[useRideActions] 🧹 Cleaning up socket listeners');
-            rideRequestSocketHandler.off('accept', rideAcceptedHandler);
-            rideStatusSocketHandler.off(
-              'ride-status-change',
-              statusChangeHandler,
-            );
-          };
-
-          rideRequestSocketHandler.emitDriverResponse(
-            requestId,
-            'accepted',
-            driverId,
-          );
-
-          // ✅ FIX: Navigation timeout handler with hasNavigatedRef check
-          navigationTimeoutRef.current = setTimeout(async () => {
-            // ✅ CRITICAL FIX: Agar navigation already ho gayi toh skip karo
-            if (hasNavigatedRef.current) {
-              console.log(
-                '[useRideActions] ℹ️ Navigation already done, skipping REST fallback',
-              );
-              return;
-            }
-
-            if (!trackingReceived && !navigationDone) {
-              const isAuth = socketService.isAuthenticatedFlag();
-
-              if (!isAuth) {
-                console.log(
-                  '[useRideActions] ⏳ Socket not authenticated yet, waiting 5s more...',
-                );
-                setTimeout(async () => {
-                  // ✅ CRITICAL FIX: Yahan bhi check karo
-                  if (hasNavigatedRef.current) {
-                    console.log(
-                      '[useRideActions] ℹ️ Navigation already done, skipping REST fallback',
-                    );
-                    return;
-                  }
-
-                  if (!trackingReceived && !navigationDone) {
-                    const isAuthNow = socketService.isAuthenticatedFlag();
-                    if (!isAuthNow) {
-                      console.warn(
-                        '[useRideActions] ⚠️ Socket still not authenticated, trying REST fallback...',
-                      );
-                      try {
-                        const result =
-                          await driverRideApi.acceptRideRequest(requestId);
-                        // ✅ FIX: REST fallback - preserve quoteId
-                        if (result?.trackingId) {
-                          console.log(
-                            '[useRideActions] ✅ Got trackingId from REST fallback:',
-                            result.trackingId,
-                          );
-                          console.log(
-                            '[useRideActions] 🔑 quoteId from REST fallback:',
-                            result.quoteId,
-                          );
-                          navigateToRideTracking(
-                            result.trackingId,
-                            result.bookingId || bookingId,
-                            result.quoteId, // ✅ Pass quoteId from response
-                          );
-                        }
-                      } catch (err) {
-                        console.error(
-                          '[useRideActions] ❌ REST fallback failed:',
-                          err,
-                        );
-                      }
-                    }
-                  }
-                }, 5000);
-                return;
-              }
-
-              console.warn(
-                '[useRideActions] ⚠️ No trackingId from socket, trying REST fallback...',
-              );
-              try {
-                const result = await driverRideApi.acceptRideRequest(requestId);
-                // ✅ FIX: REST fallback - preserve quoteId
-                if (result?.trackingId) {
-                  console.log(
-                    '[useRideActions] ✅ Got trackingId from REST fallback:',
-                    result.trackingId,
-                  );
-                  console.log(
-                    '[useRideActions] 🔑 quoteId from REST fallback:',
-                    result.quoteId,
-                  );
-                  navigateToRideTracking(
-                    result.trackingId,
-                    result.bookingId || bookingId,
-                    result.quoteId, // ✅ Pass quoteId from response
-                  );
-                }
-              } catch (err) {
-                console.error('[useRideActions] ❌ REST fallback failed:', err);
-              }
-            }
-          }, 15000);
-        } else {
-          console.log('[useRideActions] ⚠️ Socket not connected, using REST');
           const result = await driverRideApi.acceptRideRequest(requestId);
-          console.log('[useRideActions] 📦 REST Response:', result);
-
-          // ✅ FIX: REST fallback - preserve all 3 IDs
           if (result?.trackingId) {
-            console.log(
-              '[useRideActions] 🔑 quoteId from REST:',
-              result.quoteId,
-            );
-            navigateToRideTracking(
+            await navigateToRideTracking(
               result.trackingId,
               result.bookingId || bookingId,
-              result.quoteId, // ✅ Pass quoteId from response
+              result.quoteId,
             );
           } else {
             throw new Error('No trackingId in REST response');
           }
+          return;
         }
+
+        // Socket path: wait for backend confirmation.
+        let trackingReceived = false;
+        let navigationDone = false;
+
+        const tryNavigate = async (data: any) => {
+          const tid =
+            data?.trackingId || data?.tracking_id || data?.id || data?._id;
+          const bid = data?.bookingId || data?.booking_id || bookingId;
+          const qid = data?.quoteId || data?.quote_id;
+          if (tid && qid && !trackingReceived && !navigationDone) {
+            trackingReceived = true;
+            navigationDone = true;
+            await navigateToRideTracking(tid, bid, qid);
+          }
+        };
+
+        const rideAcceptedHandler = async (data: any) => {
+          await tryNavigate(data);
+        };
+
+        const statusChangeHandler = async (data: any) => {
+          const status = data?.status || '';
+          const tid =
+            data?.trackingId || data?.tracking_id || data?.id || data?._id;
+          const bid = data?.bookingId || data?.booking_id || bookingId;
+
+          if (status === 'accepted' && tid) {
+            const eventKey = `${bid}:${tid}:${status}`;
+            const now = Date.now();
+            const lastProcessed = processedStatusEvents.get(eventKey);
+            if (
+              lastProcessed &&
+              now - lastProcessed < DEDUPLICATION_MS
+            ) {
+              return;
+            }
+            processedStatusEvents.set(eventKey, now);
+            await tryNavigate(data);
+          }
+        };
+
+        rideRequestSocketHandler.on('accept', rideAcceptedHandler);
+        rideStatusSocketHandler.on(
+          'ride-status-change',
+          statusChangeHandler,
+        );
+
+        cleanupRef.current = () => {
+          rideRequestSocketHandler.off('accept', rideAcceptedHandler);
+          rideStatusSocketHandler.off(
+            'ride-status-change',
+            statusChangeHandler,
+          );
+        };
+
+        // Fire the socket response and inspect whether it was accepted.
+        const emitResult = await rideRequestSocketHandler.emitDriverResponse(
+          requestId,
+          'accepted',
+        );
+
+        if (!emitResult.ok) {
+          console.warn(
+            '[useRideActions] Socket accept rejected:',
+            emitResult.reason,
+          );
+          // Do NOT silently fall back to REST for auth failures —
+          // those indicate a real configuration problem.
+          if (emitResult.reason === 'Socket not ready') {
+            throw new Error(
+              'Socket authentication not completed. Please retry after login.',
+            );
+          }
+          // Duplicate / in-progress: harmless, just return.
+          if (
+            emitResult.reason === 'Duplicate response' ||
+            emitResult.reason === 'Another response in progress'
+          ) {
+            return;
+          }
+        }
+
+        // Give the backend time to emit `accept` / status-change.
+        // If nothing arrives, then — and only then — try REST.
+        navigationTimeoutRef.current = setTimeout(async () => {
+          if (hasNavigatedRef.current || trackingReceived || navigationDone) {
+            return;
+          }
+
+          // REST fallback runs only if socket auth was actually ready.
+          restFallbackTimerRef.current = setTimeout(async () => {
+            if (hasNavigatedRef.current || trackingReceived || navigationDone) {
+              return;
+            }
+            try {
+              console.warn(
+                '[useRideActions] Socket accept had no response — REST fallback',
+              );
+              const result =
+                await driverRideApi.acceptRideRequest(requestId);
+              if (result?.trackingId) {
+                await navigateToRideTracking(
+                  result.trackingId,
+                  result.bookingId || bookingId,
+                  result.quoteId,
+                );
+              } else {
+                throw new Error('No trackingId in REST fallback response');
+              }
+            } catch (err: any) {
+              console.error(
+                '[useRideActions] ❌ REST fallback failed:',
+                err?.message || err,
+              );
+              setError(err?.message || 'Failed to accept ride');
+            }
+          }, REST_FALLBACK_DELAY_MS);
+        }, SOCKET_ACCEPT_WAIT_MS);
       } catch (err: any) {
         console.error('[useRideActions] ❌ Error accepting ride:', err);
         setError(err.message || 'Failed to accept ride');
@@ -398,12 +291,9 @@ export const useRideActions = (): UseRideActionsReturn => {
         throw err;
       } finally {
         setIsProcessing(false);
-        // ✅ Only release global locks on failure or completion
-        // Success path keeps locks to prevent duplicate accepts
         acceptInProgress = false;
         setTimeout(() => {
           isAccepting.current = false;
-          // ✅ Remove request-specific lock after processing
           delete acceptLockRef.current[requestId];
           processedRequests.current.delete(key);
         }, 2000);
@@ -413,35 +303,14 @@ export const useRideActions = (): UseRideActionsReturn => {
   );
 
   const rejectRide = useCallback(
-    async (requestId: string, bookingId?: string): Promise<void> => {
+    async (requestId: string, _bookingId?: string): Promise<void> => {
       const key = `${requestId}-reject`;
 
-      // ✅ HOOK-LEVEL REJECT LOCK
-      if (rejectLockRef.current[requestId]) {
-        console.log(
-          '[useRideActions] ⛔ This ride is already being rejected at hook level',
-        );
-        return;
-      }
+      if (rejectLockRef.current[requestId]) return;
+      if (processedRequests.current.has(key)) return;
+      if (isRejecting.current) return;
+      if (isProcessing) return;
 
-      if (processedRequests.current.has(key)) {
-        console.warn('[useRideActions] ⚠️ Already processed this request');
-        return;
-      }
-
-      if (isRejecting.current) {
-        console.log('[useRideActions] ⚠️ Already rejecting, ignoring');
-        return;
-      }
-
-      if (isProcessing) {
-        console.log('[useRideActions] ⚠️ Already processing, ignoring');
-        return;
-      }
-
-      console.log('[useRideActions] ❌ Rejecting ride:', requestId);
-
-      // ✅ SET REJECT LOCK
       isRejecting.current = true;
       rejectLockRef.current[requestId] = true;
       setIsProcessing(true);
@@ -450,22 +319,33 @@ export const useRideActions = (): UseRideActionsReturn => {
 
       try {
         const token = await getToken();
-        let driverId = '';
-        if (token) {
-          driverId = extractUserIdFromToken(token) || '';
+        const driverId = token ? extractUserIdFromToken(token) || '' : '';
+        if (!driverId) {
+          throw new Error('Could not derive driver id from token');
         }
 
-        const isSocketConnected = socketService.isSocketConnected();
-        console.log('[useRideActions] 📊 Socket connected:', isSocketConnected);
+        if (!socketService.isSocketConnected()) {
+          try {
+            await socketService.connect();
+          } catch {
+            /* ignore — REST path below will handle it */
+          }
+        }
 
-        if (isSocketConnected) {
-          rideRequestSocketHandler.emitDriverResponse(
-            requestId,
-            'rejected',
-            driverId,
-          );
+        if (socketService.isSocketConnected()) {
+          const emitResult =
+            await rideRequestSocketHandler.emitDriverResponse(
+              requestId,
+              'rejected',
+            );
+          if (
+            !emitResult.ok &&
+            emitResult.reason !== 'Duplicate response' &&
+            emitResult.reason !== 'Another response in progress'
+          ) {
+            throw new Error(emitResult.reason || 'Reject failed');
+          }
         } else {
-          console.log('[useRideActions] ⚠️ Socket not connected, using REST');
           await driverRideApi.rejectRideRequest(requestId);
         }
       } catch (err: any) {
@@ -488,13 +368,7 @@ export const useRideActions = (): UseRideActionsReturn => {
     setError(null);
   }, []);
 
-  return {
-    acceptRide,
-    rejectRide,
-    isProcessing,
-    error,
-    clearError,
-  };
+  return { acceptRide, rejectRide, isProcessing, error, clearError };
 };
 
 function atob(encoded: string): string {
@@ -509,34 +383,39 @@ function atob(encoded: string): string {
       const percentEncoded = Array.prototype.map
         .call(
           binary,
-          (c: string) => '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2),
+          (c: string) =>
+            '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2),
         )
         .join('');
       return decodeURIComponent(percentEncoded);
-    } catch (e) {
+    } catch {
       return binary;
     }
   }
   const chars =
     'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=';
-  let str = padded.replace(/=+$/, '');
+  const str = padded.replace(/=+$/, '');
   let output = '';
-  for (
-    let bc = 0, bs: number = 0, buffer: any = 0, idx = 0;
-    (buffer = chars.indexOf(str.charAt(idx++)));
-    ~buffer && ((bs = bc % 4 ? bs * 64 + buffer : buffer), bc++ % 4)
-      ? (output += String.fromCharCode(255 & (bs >> ((-2 * bc) & 6))))
-      : 0
-  ) {}
+  let bc = 0;
+  let bs = 0;
+  let buffer = 0;
+  let idx = 0;
+  while ((buffer = chars.indexOf(str.charAt(idx++))) !== -1) {
+    bs = bc % 4 ? bs * 64 + buffer : buffer;
+    if (bc++ % 4) {
+      output += String.fromCharCode(255 & (bs >> ((-2 * bc) & 6)));
+    }
+  }
   try {
     const percentEncoded = Array.prototype.map
       .call(
         output,
-        (c: string) => '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2),
+        (c: string) =>
+          '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2),
       )
       .join('');
     return decodeURIComponent(percentEncoded);
-  } catch (e) {
+  } catch {
     return output;
   }
 }

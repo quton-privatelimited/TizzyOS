@@ -12,29 +12,36 @@ export type ThemeMode = 'light' | 'dark' | 'system';
 
 export interface ThemeColorState {
   theme: ThemeMode;
-  color: string;
+  color: string | null;
 }
 
 export interface ThemeColorResponse {
   success: boolean;
   theme?: ThemeMode;
-  color?: string;
+  color?: string | null;
   message?: string;
   [key: string]: unknown;
 }
 
 export interface UpdateThemeColorPayload {
   theme?: ThemeMode;
-  color?: string;
+  color?: string | null;
 }
 
 const ALLOWED_THEMES: readonly ThemeMode[] = ['light', 'dark', 'system'];
+const MAX_COLOR_LENGTH = 50; // same as preferences.color maxlength in user.schema
 
 function isValidTheme(value: unknown): value is ThemeMode {
   return (
     typeof value === 'string' &&
     ALLOWED_THEMES.includes(value as ThemeMode)
   );
+}
+
+function normalizeColor(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed ? trimmed : null;
 }
 
 // ============================================================
@@ -54,7 +61,7 @@ export const getThemeColor = async (): Promise<ThemeColorState | null> => {
 
     return {
       theme: isValidTheme(data.theme) ? data.theme : 'system',
-      color: typeof data.color === 'string' ? data.color : '',
+      color: normalizeColor(data.color),
     };
   } catch (error) {
     if (__DEV__) {
@@ -67,6 +74,7 @@ export const getThemeColor = async (): Promise<ThemeColorState | null> => {
 // ============================================================
 // 2. UPDATE THEME + COLOR
 //    At least one of theme or color must be provided.
+//    Send color: null to clear the accent color.
 // ============================================================
 
 export const updateThemeColor = async (
@@ -83,18 +91,30 @@ export const updateThemeColor = async (
     throw new Error('Theme must be one of: light, dark, system.');
   }
 
-  if (
-    payload.color !== undefined &&
-    (typeof payload.color !== 'string' || !payload.color.trim())
-  ) {
-    throw new Error('Color must be a non-empty string.');
+  const body: UpdateThemeColorPayload = {};
+
+  if (payload.theme !== undefined) {
+    body.theme = payload.theme;
+  }
+
+  if (payload.color !== undefined) {
+    if (payload.color !== null && typeof payload.color !== 'string') {
+      throw new Error('Color must be a string or null.');
+    }
+    const color = normalizeColor(payload.color);
+    if (color && color.length > MAX_COLOR_LENGTH) {
+      throw new Error(
+        `Color value cannot exceed ${MAX_COLOR_LENGTH} characters.`,
+      );
+    }
+    body.color = color;
   }
 
   const data = await apiRequest<ThemeColorResponse>(
     `${TIZZYOS_API_BASE_URL}${API_ENDPOINTS.UPDATE_THEME_COLOR}`,
     {
       method: 'PUT',
-      body: JSON.stringify(payload),
+      body: JSON.stringify(body),
     },
   );
 
@@ -103,8 +123,7 @@ export const updateThemeColor = async (
   }
 
   return {
-    theme: isValidTheme(data.theme) ? data.theme : payload.theme ?? 'system',
-    color:
-      typeof data.color === 'string' ? data.color : payload.color ?? '',
+    theme: isValidTheme(data.theme) ? data.theme : body.theme ?? 'system',
+    color: 'color' in data ? normalizeColor(data.color) : body.color ?? null,
   };
 };

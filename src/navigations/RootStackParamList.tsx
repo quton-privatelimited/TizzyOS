@@ -12,7 +12,7 @@ export type RootStackParamList = {
   Settings: undefined;
 
   // Shop Screens
-  ShopDetails: undefined;
+  Browse: undefined;
   ApplySeller: undefined;
   SellerStatus: undefined;
   ProductListing: undefined;

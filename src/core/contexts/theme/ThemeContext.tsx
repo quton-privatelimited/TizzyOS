@@ -6,6 +6,7 @@ import React, {
   useEffect,
   useState,
   useCallback,
+  useRef,
 } from 'react';
 import {
   Alert,
@@ -37,9 +38,9 @@ interface ThemeContextType {
   resolvedTheme: ColorScheme;
   systemColorScheme: ColorScheme;
 
-  // Accent color
-  color: string;
-  setColor: (color: string) => Promise<void>;
+  // Accent color (null = no accent color selected)
+  color: string | null;
+  setColor: (color: string | null) => Promise<void>;
 
   // Lifecycle
   refreshThemeFromAPI: () => Promise<void>;
@@ -49,6 +50,8 @@ interface ThemeContextType {
 
 const ThemeContext = createContext<ThemeContextType | undefined>(undefined);
 
+const MAX_COLOR_LENGTH = 50; // same as preferences.color maxlength in user.schema
+
 // ============================================================
 // PROVIDER
 // ============================================================
@@ -57,7 +60,7 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({
   children,
 }) => {
   const [theme, setThemeState] = useState<ThemeMode>('system');
-  const [color, setColorState] = useState<string>('');
+  const [color, setColorState] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -79,20 +82,6 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({
       const newColorScheme: ColorScheme =
         colorScheme === 'dark' ? 'dark' : 'light';
       setSystemTheme(newColorScheme);
-    });
-
-    return () => subscription.remove();
-  }, []);
-
-  // ============================================================
-  // APP STATE LISTENER
-  // ============================================================
-
-  useEffect(() => {
-    const subscription = AppState.addEventListener('change', nextAppState => {
-      if (nextAppState === 'active') {
-        refreshThemeFromAPI();
-      }
     });
 
     return () => subscription.remove();
@@ -125,20 +114,30 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({
         console.log('🎨 Theme/color fetched from API:', remote);
       }
 
-      // Apply theme if valid
-      if (remote.theme && ['light', 'dark', 'system'].includes(remote.theme)) {
-        setThemeState(remote.theme);
-      }
-
-      // Apply color if present
-      if (typeof remote.color === 'string') {
-        setColorState(remote.color);
-      }
+      setThemeState(remote.theme);
+      setColorState(remote.color);
     } catch (err) {
       if (__DEV__) {
         console.error('❌ Error refreshing theme/color from API:', err);
       }
     }
+  }, []);
+
+  // ============================================================
+  // APP STATE LISTENER
+  // ============================================================
+
+  const refreshRef = useRef(refreshThemeFromAPI);
+  refreshRef.current = refreshThemeFromAPI;
+
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', nextAppState => {
+      if (nextAppState === 'active') {
+        refreshRef.current();
+      }
+    });
+
+    return () => subscription.remove();
   }, []);
 
   // ============================================================
@@ -171,8 +170,9 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({
   // ============================================================
 
   const handleSetTheme = async (newTheme: ThemeMode): Promise<void> => {
+    const previousTheme = theme;
+
     try {
-      setLoading(true);
       setError(null);
 
       // Optimistic update (in-memory only)
@@ -182,7 +182,7 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({
       const result = await updateThemeColor({ theme: newTheme });
 
       // If server normalized the theme (rare), apply it
-      if (result.theme && result.theme !== newTheme) {
+      if (result.theme !== newTheme) {
         setThemeState(result.theme);
       }
 
@@ -194,6 +194,10 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({
         console.error('❌ Error setting theme:', err);
       }
 
+      // Revert optimistic update. Do not rely on a refresh here,
+      // it will fail too when the network is down.
+      setThemeState(previousTheme);
+
       const isNetwork = err instanceof ApiError && err.status === 0;
       const errorMsg = isNetwork
         ? 'Network error. Please try again.'
@@ -204,44 +208,40 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({
       Alert.alert('Theme Update Failed', errorMsg, [
         { text: 'OK', onPress: () => setError(null) },
       ]);
-
-      // Revert optimistic update on failure
-      // (server state is the source of truth)
-      await refreshThemeFromAPI();
-    } finally {
-      setLoading(false);
     }
   };
 
   // ============================================================
   // ✅ SET COLOR (via combined API)
+  //    Pass null to clear the accent color.
   // ============================================================
 
-  const handleSetColor = async (newColor: string): Promise<void> => {
-    const trimmed = newColor.trim();
+  const handleSetColor = async (
+    newColor: string | null,
+  ): Promise<void> => {
+    const normalized =
+      typeof newColor === 'string' && newColor.trim()
+        ? newColor.trim()
+        : null;
 
-    if (!trimmed) {
-      setError('Color cannot be empty');
-      return;
-    }
-
-    if (trimmed.length > 32) {
+    if (normalized && normalized.length > MAX_COLOR_LENGTH) {
       setError('Color value is too long');
       return;
     }
 
+    const previousColor = color;
+
     try {
-      setLoading(true);
       setError(null);
 
       // Optimistic update (in-memory only)
-      setColorState(trimmed);
+      setColorState(normalized);
 
       // Sync with backend
-      const result = await updateThemeColor({ color: trimmed });
+      const result = await updateThemeColor({ color: normalized });
 
       // If server normalized the color, apply it
-      if (result.color && result.color !== trimmed) {
+      if (result.color !== normalized) {
         setColorState(result.color);
       }
 
@@ -253,6 +253,8 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({
         console.error('❌ Error setting color:', err);
       }
 
+      setColorState(previousColor);
+
       const isNetwork = err instanceof ApiError && err.status === 0;
       const errorMsg = isNetwork
         ? 'Network error. Please try again.'
@@ -263,11 +265,6 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({
       Alert.alert('Color Update Failed', errorMsg, [
         { text: 'OK', onPress: () => setError(null) },
       ]);
-
-      // Revert optimistic update on failure
-      await refreshThemeFromAPI();
-    } finally {
-      setLoading(false);
     }
   };
 

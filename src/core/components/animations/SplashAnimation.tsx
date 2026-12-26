@@ -193,7 +193,7 @@ export default function TizzyOS() {
         >
           <Animated.View style={styles.logoContainer}>
             <Image
-              source={require('../../../assets/images/tizzy-logo.jpg')}
+              source={require('../../../assets/images/tizzyos.png')}
               style={styles.logoImage}
               resizeMode="contain"
             />

@@ -4,22 +4,32 @@
  */
 
 export const API_ENDPOINTS = {
-  // Authentication endpoints
+  // Authentication endpoints (TIZZYOS - unified phone OTP)
   ME: '/api/v0/auth/me',
-  SIGNUP: '/api/v0/auth/signup',
-  VERIFY_PHONE: '/api/v0/auth/verify-phone',
-  LOGIN: '/api/v0/auth/login',
-  LOGIN_VERIFY_OTP: '/api/v0/auth/login/verify-otp',
-  FORGOT_PASSWORD: '/api/v0/auth/forgot-password',
-  FORGOT_PASSWORD_VERIFY_OTP: '/api/v0/auth/forgot-password/verify-otp',
-  FORGOT_PASSWORD_RESET: '/api/v0/auth/forgot-password/reset',
+  SEND_OTP: '/api/v0/auth/send-otp',
+  VERIFY_OTP: '/api/v0/auth/verify-otp',
   RESEND_OTP: '/api/v0/auth/resend-otp',
   REFRESH: '/api/v0/auth/refresh',
   LOGOUT: '/api/v0/auth/logout',
-  UPDATE_APP_ROLE: '/api/v0/auth/update-app-role',   // ← NEW
 
-  THEME_COLOR: '/api/v0/auth/theme-color',                // GET
-  UPDATE_THEME_COLOR: '/api/v0/auth/update-theme-color',  // PUT
+  // TIZZYOS-specific
+  UPDATE_APP_ROLE: '/api/v0/auth/update-app-role',
+
+  // Phone management
+  PHONE_ADD: '/api/v0/auth/phone/add',
+  PHONE_VERIFY: '/api/v0/auth/phone/verify',
+
+  // Profile
+  PROFILE: '/api/v0/auth/profile',
+
+  // Profile photo
+  PROFILE_PHOTO_UPLOAD_URL: '/api/v0/auth/profile/photo/upload-url',
+  PROFILE_PHOTO_CONFIRM: '/api/v0/auth/profile/photo/confirm',
+  PROFILE_PHOTO_DELETE: '/api/v0/auth/profile/photo',
+
+  // Theme
+  THEME_COLOR: '/api/v0/auth/theme-color',
+  UPDATE_THEME_COLOR: '/api/v0/auth/update-theme-color',
 
   GET_SELLER_PRODUCTS: '/api/v0/seller/forms/categories/user',
   DELETE_SELLER_PRODUCT: '/api/v0/delete/product',
@@ -44,21 +54,15 @@ export const API_ENDPOINTS = {
   GET_LINKED_ACCOUNTS: '/api/v0/auth/linked-accounts',
   REMOVE_LINKED_ACCOUNT: '/api/v0/auth/remove-linked-account',
 
-  // Profile endpoints
-  GET_PROFILE: '/api/v0/profile/me',
-  UPDATE_PROFILE: '/api/v0/profile/update',
-  DELETE_PROFILE_IMAGE: '/api/v0/profile/delete-image',
-
   // Fws Warehouse enpoints
   GET_WAREHOUSE_BY_ID: '/api/v0/fws/warehouse/user',
   GET_CHECK_WAREHOUSE: '/api/v0/fws/warehouse/check',
   CREATE_WAREHOUSE: '/api/v0/fws/warehouse/create',
   GET_SHIPPING_BY_ID: '/api/v0/shipping',
 
-    // ✅ NEW — Pending orders / delivery partner
+  // ✅ NEW — Pending orders / delivery partner
   GET_MY_ASSIGNED_ORDERS: '/api/v0/delivery/tracking/shipping/my-orders',
-  ACCEPT_ASSIGNMENT:
-    '/api/v0/delivery/tracking/shipping/accept-assignment',
+  ACCEPT_ASSIGNMENT: '/api/v0/delivery/tracking/shipping/accept-assignment',
   HANDOVER_VIA_QR_DELIVERY:
     '/api/v0/delivery/tracking/shipping/handover/via/qr',
   INITIATE_DELIVERY: '/api/v0/buyer/order/initiate-delivery',
@@ -66,7 +70,7 @@ export const API_ENDPOINTS = {
   REQUEST_DELIVERY_OTP: '/api/v0/buyer/order/request-otp',
   GET_TRACKING_STATUS: '/api/v0/tracking/history/status',
 
-    // ✅ NEW — Product form
+  // ✅ NEW — Product form
   CALCULATE_PRODUCT_PRICING: '/api/v0/seller/product/price-calculation',
   GET_PRODUCT_CATEGORIES: '/api/v0/categories',
   GET_UPLOAD_URL: '/api/v0/upload/get-upload-url',
@@ -78,7 +82,7 @@ export const API_ENDPOINTS = {
   GET_EMPLOYEE_BY_NAME_ROLE: '/api/v0/fws/employee',
   GET_ALL_EMPLOYEES: '/api/v0/fws/employee/all',
 
-    // ✅ NEW — Rider registration + online
+  // ✅ NEW — Rider registration + online
   CHECK_SHIPPING_FORM: '/api/v0/shipping/form/check',
   UPDATE_SHIPPER_ONLINE_STATUS: '/api/v0/shipper/online-status',
   START_RIDER_LOCATION: '/api/v0/track/rider/location',

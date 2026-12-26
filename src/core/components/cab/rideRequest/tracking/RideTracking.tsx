@@ -1,4 +1,4 @@
-// RideTrackingScreen.tsx — corrected implementation
+// RideTrackingScreen.tsx - corrected implementation
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
@@ -78,7 +78,7 @@ const SWIPE_TRACK_WIDTH = 260;
 const SWIPE_THUMB_SIZE = 44;
 const SWIPE_COMPLETION_THRESHOLD = SWIPE_TRACK_WIDTH - SWIPE_THUMB_SIZE - 12;
 
-// ⚠️ UNVERIFIED: These status strings come from the existing codebase.
+// ⚠ UNVERIFIED: These status strings come from the existing codebase.
 // Backend status transitions were not provided for review.
 // If the backend emits different statuses, QR will stay hidden (fail-closed).
 // Add statuses here only after confirming the actual backend flow.
@@ -198,15 +198,15 @@ const RideTrackingScreen: React.FC<RideTrackingScreenProps> = ({
   const cashSwipeX = useRef(new Animated.Value(0)).current;
   const cashSwipeCompletedRef = useRef(false);
 
-  const unsubscribeRef = useRef<(() => void) | null>(null);
   const isMountedRef = useRef(true);
   const bookingRef = useRef<Booking | null>(null);
   const liveTrackingRef = useRef<LiveTrackingData | null>(null);
   const quoteIdRef = useRef<string | null>(quoteId || null);
   const driverIdRef = useRef<string | null>(null);
+  // Which quote has already initiated driver:live:start. Null means not started yet.
+  const driverLiveStartedRef = useRef<string | null>(null);
   const locationEmitThrottleRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastEmitLocationRef = useRef<{ lat: number; lng: number } | null>(null);
-  const subscriptionSetupRef = useRef(false);
   const socketReadyRef = useRef(false);
   const isFirstFocusRef = useRef(true);
 
@@ -672,8 +672,14 @@ const RideTrackingScreen: React.FC<RideTrackingScreenProps> = ({
       await registerSocketHandlers();
       const result = await socketService.waitForReady(15000);
       socketReadyRef.current = result.authenticated;
+      if (!result.authenticated) {
+        // Backend in-memory tracking state cannot be trusted, allow restart later.
+        driverLiveStartedRef.current = null;
+      }
       return result.socketId && result.authenticated;
     } catch {
+      socketReadyRef.current = false;
+      driverLiveStartedRef.current = null;
       return false;
     }
   }, []);
@@ -716,66 +722,6 @@ const RideTrackingScreen: React.FC<RideTrackingScreenProps> = ({
     [],
   );
 
-  const cleanupSubscription = useCallback(() => {
-    if (unsubscribeRef.current) {
-      unsubscribeRef.current();
-      unsubscribeRef.current = null;
-    }
-    subscriptionSetupRef.current = false;
-  }, []);
-
-  const setupLiveTrackingSubscription = useCallback(() => {
-    cleanupSubscription();
-    if (!trackingId || subscriptionSetupRef.current) return;
-    const currentQuoteId = quoteIdRef.current;
-    if (!currentQuoteId) return;
-
-    subscriptionSetupRef.current = true;
-    unsubscribeRef.current = rideLiveTrackingHandler.subscribe(
-      trackingId,
-      bookingId || trackingId,
-      currentQuoteId,
-      {
-        onLocationUpdate: data => {
-          if (!isMountedRef.current) return;
-          setLiveTracking(prev =>
-            prev
-              ? {
-                  ...prev,
-                  driver: {
-                    ...prev.driver,
-                    location: {
-                      latitude: data.latitude,
-                      longitude: data.longitude,
-                    },
-                    heading: data.heading,
-                    speed: data.speed,
-                    accuracy: data.accuracy,
-                    locationUpdatedAt: data.timestamp,
-                  },
-                }
-              : prev,
-          );
-        },
-        onTrackingSuccess: data => {
-          if (!isMountedRef.current) return;
-          setLiveTracking(data as any);
-          if (data.quoteId) quoteIdRef.current = data.quoteId;
-          if (data.driver?.userId) driverIdRef.current = data.driver.userId;
-        },
-        onDriverStarted: () => {},
-        onDriverAck: () => {},
-        onDriverStopped: () => {},
-        onError: error => {
-          if (error.message?.includes('Unauthorized')) {
-            subscriptionSetupRef.current = false;
-            Alert.alert('Session Expired', 'Please login again');
-          }
-        },
-      },
-    );
-  }, [trackingId, bookingId, cleanupSubscription]);
-
   const loadTripDetails = useCallback(
     async (options?: { silent?: boolean }) => {
       if (!trackingId || !bookingId) return;
@@ -809,11 +755,21 @@ const RideTrackingScreen: React.FC<RideTrackingScreenProps> = ({
         liveTrackingRef.current = liveData;
         if (liveData.driver?.userId)
           driverIdRef.current = liveData.driver.userId;
-        if (liveData.quoteId) quoteIdRef.current = liveData.quoteId;
+        if (liveData.quoteId) {
+          if (liveData.quoteId !== quoteIdRef.current) {
+            driverLiveStartedRef.current = null;
+          }
+          quoteIdRef.current = liveData.quoteId;
+        }
 
         setBooking(bookingData);
         bookingRef.current = bookingData;
-        if (bookingData.quoteId) quoteIdRef.current = bookingData.quoteId;
+        if (bookingData.quoteId) {
+          if (bookingData.quoteId !== quoteIdRef.current) {
+            driverLiveStartedRef.current = null;
+          }
+          quoteIdRef.current = bookingData.quoteId;
+        }
 
         // Phase / target transition — invalidate SDK distance immediately.
         if (oldTarget !== newTarget) {
@@ -953,7 +909,49 @@ const RideTrackingScreen: React.FC<RideTrackingScreenProps> = ({
 
   const handleDriverLocationUpdate = useCallback(
     (loc: { lat: number; lng: number }) => {
-      if (!driverIdRef.current || !quoteIdRef.current) return;
+      const driverId = driverIdRef.current;
+      const currentQuoteId = quoteIdRef.current;
+      if (!driverId || !currentQuoteId) return;
+
+      if (!socketReadyRef.current) {
+        // Socket not authenticated / readiness lost (reconnect).
+        // Backend may have lost in-memory tracking state, so allow
+        // the next valid fix after reconnect to start again.
+        driverLiveStartedRef.current = null;
+        return;
+      }
+
+      if (
+        !Number.isFinite(loc.lat) ||
+        !Number.isFinite(loc.lng) ||
+        Math.abs(loc.lat) > 90 ||
+        Math.abs(loc.lng) > 180
+      ) {
+        return;
+      }
+
+      // First valid GPS fix for this quote -> driver:live:start only.
+      // Marked as initiated, not confirmed. If emit throws synchronously,
+      // clear it so the next fix retries start.
+      if (driverLiveStartedRef.current !== currentQuoteId) {
+        driverLiveStartedRef.current = currentQuoteId;
+        try {
+          rideLiveTrackingHandler.emitDriverStart({
+            driverId,
+            quoteId: currentQuoteId,
+            latitude: loc.lat,
+            longitude: loc.lng,
+            heading: 0,
+            speed: 0,
+          });
+        } catch {
+          driverLiveStartedRef.current = null;
+        }
+        return;
+      }
+
+      // Subsequent fixes for same quote -> driver:live:update.
+      // Throttling + 10m distance filter live inside emitDriverLocation.
       emitDriverLocation(loc.lat, loc.lng, 0, 0);
     },
     [emitDriverLocation],
@@ -965,24 +963,21 @@ const RideTrackingScreen: React.FC<RideTrackingScreenProps> = ({
 
     const setup = async () => {
       await initializeSocket();
-      if (socketReadyRef.current) setupLiveTrackingSubscription();
       await loadTripDetails();
     };
     setup();
 
     return () => {
       isMountedRef.current = false;
-      cleanupSubscription();
       if (locationEmitThrottleRef.current)
         clearTimeout(locationEmitThrottleRef.current);
-      subscriptionSetupRef.current = false;
+      driverLiveStartedRef.current = null;
     };
   }, [
     trackingId,
     bookingId,
     quoteId,
     initializeSocket,
-    setupLiveTrackingSubscription,
     loadTripDetails,
   ]);
 
@@ -1008,12 +1003,20 @@ const RideTrackingScreen: React.FC<RideTrackingScreenProps> = ({
       navigation.goBack();
       return;
     }
+    if (quoteIdRef.current !== quoteId) {
+      driverLiveStartedRef.current = null;
+    }
     quoteIdRef.current = quoteId;
   }, [trackingId, bookingId, quoteId, navigation]);
 
   useEffect(() => {
     bookingRef.current = booking;
-    if (booking?.quoteId) quoteIdRef.current = booking.quoteId;
+    if (booking?.quoteId) {
+      if (booking.quoteId !== quoteIdRef.current) {
+        driverLiveStartedRef.current = null;
+      }
+      quoteIdRef.current = booking.quoteId;
+    }
 
     // Keep expected target in sync if `booking` mutated without loadTripDetails.
     if (booking) {
@@ -1037,7 +1040,12 @@ const RideTrackingScreen: React.FC<RideTrackingScreenProps> = ({
     liveTrackingRef.current = liveTracking;
     if (liveTracking?.driver?.userId)
       driverIdRef.current = liveTracking.driver.userId;
-    if (liveTracking?.quoteId) quoteIdRef.current = liveTracking.quoteId;
+    if (liveTracking?.quoteId) {
+      if (liveTracking.quoteId !== quoteIdRef.current) {
+        driverLiveStartedRef.current = null;
+      }
+      quoteIdRef.current = liveTracking.quoteId;
+    }
   }, [liveTracking]);
 
   useEffect(() => {

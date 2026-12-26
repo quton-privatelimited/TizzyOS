@@ -244,8 +244,15 @@ export default function LoginScreen() {
         startOtpTimer(res.expiresInSeconds ?? 240);
         resetOtpState();
         setStep('login_otp');
-      } else if (res.accessToken) {
-        navigation.reset({ index: 0, routes: [{ name: 'Home' }] });
+      } else if (res.accessToken && res.sessionToken) {
+        navigation.reset({
+          index: 0,
+          routes: [{ name: 'Home' }],
+        });
+      } else {
+        throw new Error(
+          'Login response did not contain valid authentication tokens.',
+        );
       }
     } catch (err) {
       Alert.alert(
@@ -951,7 +958,7 @@ export default function LoginScreen() {
             <View style={styles.brandFooter}>
               <View style={styles.brandRow}>
                 <Image
-                  source={require('../../../assets/images/tizzy-logo.jpg')}
+                  source={require('../../../assets/images/tizzyos.png')}
                   style={styles.brandLogo}
                   resizeMode="contain"
                 />

@@ -11,6 +11,8 @@
     "test": "jest"
   },
   "dependencies": {
+    "@dicebear/core": "^11.2.0",
+    "@dicebear/styles": "^11.2.0",
     "@googlemaps/react-native-navigation-sdk": "^0.18.0",
     "@notifee/react-native": "^9.1.8",
     "@react-native-async-storage/async-storage": "^3.1.1",

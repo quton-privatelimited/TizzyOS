@@ -1,7 +1,7 @@
 // src/core/services/navigation/NavigationService.ts
 
 import { NavigationContainerRef } from '@react-navigation/native';
-import { RootStackParamList } from '../../../navigations/index';
+import { RootStackParamList } from '../../../navigations/RootStackParamList';
 
 class NavigationServiceClass {
   private static instance: NavigationServiceClass;

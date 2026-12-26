@@ -5,9 +5,7 @@ import { NavigationContainerRef } from '@react-navigation/native';
 import TizzyOS from '../../../navigations';
 import { RootStackParamList } from '../../../navigations/RootStackParamList';
 import { setGlobalNavigation } from '../../../core/contexts/rideRequest/RideRequestContext';
-import {
-  useRideActions,
-} from '../../../core/hooks/cab/useRideActions';
+import { useRideActions } from '../../../core/hooks/cab/useRideActions';
 import { useSocketBootstrap } from '../../../core/hooks/cab/useSocketBootstrap';
 import GlobalRideRequestPopup from '../../../core/components/cab/rideRequest/GlobalRideRequestPopup';
 import { notificationService } from '../../../core/services/notification/NotificationService';
@@ -26,49 +24,39 @@ const AppContent: React.FC = () => {
   const actionCallbackSetRef = useRef<boolean>(false);
   const backgroundHandlerSetRef = useRef<boolean>(false);
 
-  // ✅ Get ride actions
   const { acceptRide, rejectRide } = useRideActions();
 
   useSocketBootstrap();
 
-  // ✅ Handle navigation container ready
   const handleNavReady = () => {
     setIsNavReady(true);
 
     if (navigationRef.current) {
       NavigationService.setNavigator(navigationRef.current);
-
-      // ✅ Also set global navigation refs for backward compatibility
       setGlobalNavigation(navigationRef.current);
 
-      // ✅ Check if there's a pending action after navigation ready
       const pendingAction = rideRequestNotification.getPendingAction();
       if (pendingAction) {
-        // Action will be processed by the callback below
+        console.log(
+          '[AppContent] 📦 Pending action exists after nav ready — will be processed by callback',
+        );
       }
     }
   };
 
-  // ✅ Set navigation ref when available
   useEffect(() => {
-    if (navigationRef.current) {
-      // Don't set NavigationService yet - wait for onReady
-    }
-
-    // ✅ If nav is already ready (edge case)
     if (isNavReady && navigationRef.current) {
       NavigationService.setNavigator(navigationRef.current);
       setGlobalNavigation(navigationRef.current);
     }
   }, [navigationRef, isNavReady]);
 
-  // ✅ Register notification callback with useRideActions
+  // ✅ Register Promise-returning callback; awaited inside RideRequestNotification
   useEffect(() => {
     if (actionCallbackSetRef.current) {
       return;
     }
 
-    // ✅ Set callback for notification actions
     rideRequestNotification.setActionCallback(
       async (
         action: 'accept' | 'reject',
@@ -79,19 +67,19 @@ const AppContent: React.FC = () => {
           if (action === 'accept') {
             await acceptRide(requestId, bookingId);
           } else if (action === 'reject') {
-            await rejectRide(requestId);
+            await rejectRide(requestId, bookingId);
           }
         } catch (error) {
-          // Error handling - no log
+          console.error('[AppContent] ❌ Ride action failed:', error);
+          throw error; // ✅ Let pending action remain for retry
         }
       },
     );
 
     actionCallbackSetRef.current = true;
 
-    // ✅ Setup Notifee background handler (only once)
     if (!backgroundHandlerSetRef.current) {
-      setupNotifeeBackgroundHandler();
+      setupNotifeeBackgroundHandler(); // no-op, kept for backward compat
       backgroundHandlerSetRef.current = true;
     }
 
@@ -101,57 +89,39 @@ const AppContent: React.FC = () => {
     };
   }, [acceptRide, rejectRide]);
 
-  // ✅ Check for pending action on mount
   useEffect(() => {
     const checkPendingAction = () => {
       const pendingAction = rideRequestNotification.getPendingAction();
       if (pendingAction) {
-        // The callback will process it when set
+        console.log('[AppContent] 📦 Pending action detected:', pendingAction);
       }
     };
-
-    // Check after a short delay to allow callback to be set
     const timer = setTimeout(checkPendingAction, 500);
     return () => clearTimeout(timer);
   }, []);
 
-  // ✅ Initialize services
   useEffect(() => {
     const initializeServices = async () => {
       try {
-        // 1. Notification Service
         await notificationService.setup();
+        await notificationService.registerFCMToken();
 
-        // 2. FCM Token
-        const fcmToken = await notificationService.registerFCMToken();
-
-        // 3. Ringtone
-        const {
-          trackPlayerBackgroundHandler,
-        } = require('../../../core/services/audio/RingtoneService');
+        const { trackPlayerBackgroundHandler } = require('../../../core/services/audio/RingtoneService');
         await trackPlayerBackgroundHandler();
 
-        // 4. ✅ CRITICAL: Start ride request handler
         if (
           rideRequestHandler &&
           typeof rideRequestHandler.startListening === 'function'
         ) {
           rideRequestHandler.startListening();
         }
-
-        // ✅ Check for pending action after services initialized
-        const pendingAction = rideRequestNotification.getPendingAction();
-        if (pendingAction) {
-          // Pending action will be handled by callback
-        }
       } catch (error) {
-        // Error handling - no log
+        console.error('[AppContent] ❌ Service init failed:', error);
       }
     };
 
     initializeServices();
 
-    // Cleanup on app unmount
     return () => {
       socketService.cleanup();
       ringtoneService.cleanup();
@@ -167,10 +137,7 @@ const AppContent: React.FC = () => {
 
   return (
     <>
-      <TizzyOS
-        ref={navigationRef}
-        onReady={handleNavReady}
-      />
+      <TizzyOS ref={navigationRef} onReady={handleNavReady} />
       <GlobalRideRequestPopup />
     </>
   );
